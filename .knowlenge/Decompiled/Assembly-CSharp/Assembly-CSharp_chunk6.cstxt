@@ -1,4 +1,527 @@
 using System;
+using ConVar;
+using Facepunch.Rust;
+using Network;
+using Oxide.Core;
+using UnityEngine;
+using UnityEngine.Assertions;
+
+public class CollectibleEntity : BaseEntity, IPrefabPreProcess
+{
+	public static readonly Phrase EatTitle = new Phrase("eat", "Eat");
+
+	public Phrase itemName;
+
+	public ItemAmount[] itemList;
+
+	public GameObjectRef pickupEffect;
+
+	public float xpScale = 1f;
+
+	public bool suppressGatherRateMultiplier;
+
+	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
+	{
+		TimeWarning val = TimeWarning.New("CollectibleEntity.OnRpcMessage", 0);
+		try
+		{
+			if (rpc == 2778075470u && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - Pickup"));
+				}
+				TimeWarning val2 = TimeWarning.New("Pickup", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.MaxDistance.Test(2778075470u, "Pickup", this, player, 3f))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage msg2 = rPCMessage;
+							Pickup(msg2);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex)
+					{
+						Debug.LogException(ex);
+						player.Kick("RPC Error in Pickup");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
+			if (rpc == 3528769075u && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - PickupEat"));
+				}
+				TimeWarning val2 = TimeWarning.New("PickupEat", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.MaxDistance.Test(3528769075u, "PickupEat", this, player, 3f))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage msg3 = rPCMessage;
+							PickupEat(msg3);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex2)
+					{
+						Debug.LogException(ex2);
+						player.Kick("RPC Error in PickupEat");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+		return base.OnRpcMessage(player, rpc, msg);
+	}
+
+	public bool IsFood(bool checkConsumeMod = false)
+	{
+		for (int i = 0; i < itemList.Length; i++)
+		{
+			if (itemList[i].itemDef.category == ItemCategory.Food && (!checkConsumeMod || (Object)(object)((Component)itemList[i].itemDef).GetComponent<ItemModConsume>() != (Object)null))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public void DoPickup(BasePlayer reciever, bool eat = false)
+	{
+		//IL_01cd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01d8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0209: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0179: Unknown result type (might be due to invalid IL or missing references)
+		//IL_017e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0183: Unknown result type (might be due to invalid IL or missing references)
+		//IL_018a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0190: Unknown result type (might be due to invalid IL or missing references)
+		if (itemList == null || Interface.CallHook("OnCollectiblePickup", (object)this, (object)reciever, (object)eat) != null)
+		{
+			return;
+		}
+		float num = (((Object)(object)reciever.modifiers != (Object)null) ? reciever.modifiers.GetValue(Modifier.ModifierType.Collectible_DoubleYield) : 0f);
+		bool flag = num != 0f && Random.value < num;
+		ItemAmount[] array = itemList;
+		foreach (ItemAmount itemAmount in array)
+		{
+			if ((Object)(object)reciever != (Object)null && reciever.IsInTutorial && itemAmount.ignoreInTutorial)
+			{
+				continue;
+			}
+			int num2 = (flag ? ((int)itemAmount.amount * 2) : ((int)itemAmount.amount));
+			int iAmount = (suppressGatherRateMultiplier ? num2 : BaseGameMode.ScaleGatherAmount(num2));
+			Item item = ItemManager.Create(itemAmount.itemDef, iAmount, 0uL, isServerSide: true, 0uL);
+			if (item == null)
+			{
+				continue;
+			}
+			item.SetItemOwnership(reciever, ItemOwnershipPhrases.GatheredPhrase);
+			if (eat && item.info.category == ItemCategory.Food && (Object)(object)reciever != (Object)null)
+			{
+				ItemModConsume component = ((Component)item.info).GetComponent<ItemModConsume>();
+				if ((Object)(object)component != (Object)null)
+				{
+					component.DoAction(item, reciever);
+					continue;
+				}
+			}
+			if (Object.op_Implicit((Object)(object)reciever))
+			{
+				Analytics.Azure.OnGatherItem(item.info.shortname, item.amount, this, reciever);
+				Interface.CallHook("OnCollectiblePickedup", (object)this, (object)reciever, (object)item);
+				reciever.GiveItem(item, GiveItemReason.ResourceHarvested, GiveItemOptions.BackpackOverflow);
+			}
+			else
+			{
+				item.Drop(((Component)this).transform.position + Vector3.up * 0.5f, Vector3.up);
+			}
+		}
+		itemList = null;
+		if (pickupEffect.isValid)
+		{
+			Effect.server.Run(pickupEffect.resourcePath, ((Component)this).transform.position, ((Component)this).transform.up);
+		}
+		RandomItemDispenser randomItemDispenser = PrefabAttribute.server.Find<RandomItemDispenser>(base.prefabID);
+		if (randomItemDispenser != null)
+		{
+			randomItemDispenser.DistributeItems(reciever, ((Component)this).transform.position);
+		}
+		Kill();
+	}
+
+	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
+	public void Pickup(RPCMessage msg)
+	{
+		if (msg.player.CanInteract())
+		{
+			DoPickup(msg.player);
+		}
+	}
+
+	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
+	public void PickupEat(RPCMessage msg)
+	{
+		if (msg.player.CanInteract())
+		{
+			DoPickup(msg.player, eat: true);
+		}
+	}
+
+	public bool HasItem(ItemDefinition def)
+	{
+		ItemAmount[] array = itemList;
+		for (int i = 0; i < array.Length; i++)
+		{
+			if ((Object)(object)array[i].itemDef == (Object)(object)def)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public override void PreProcess(IPrefabProcessor preProcess, GameObject rootObj, string name, bool serverside, bool clientside, bool bundling)
+	{
+		base.PreProcess(preProcess, rootObj, name, serverside, clientside, bundling);
+		if (serverside)
+		{
+			preProcess.RemoveComponent((Component)(object)((Component)this).GetComponent<Collider>());
+		}
+	}
+}
+
+
+using System;
+using ConVar;
+using Facepunch;
+using Network;
+using ProtoBuf;
+using UnityEngine;
+using UnityEngine.Assertions;
+
+public class CommandBlock : IOEntity
+{
+	public GameObjectRef commandPanelPrefab;
+
+	[HideInInspector]
+	public string currentCommand;
+
+	private int currentPower;
+
+	[HideInInspector]
+	public ulong lastPlayerID;
+
+	private static readonly Phrase disabledErrorPhrase = new Phrase("commandblock.disabled.error", "Command blocks are currently disabled");
+
+	[ServerVar(Help = "Can command blocks execute commands")]
+	public static bool commands_enabled = false;
+
+	[ServerVar(Help = "If enabled, commands from command blocks will run using the last player who set them, allowing for a wider range of commands to be used")]
+	public static bool use_player = false;
+
+	[ServerVar(Help = "Print a log message when a command block is executed")]
+	public static bool log_executions = true;
+
+	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
+	{
+		TimeWarning val = TimeWarning.New("CommandBlock.OnRpcMessage", 0);
+		try
+		{
+			if (rpc == 1558722905 && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - RPC_SetCommand"));
+				}
+				TimeWarning val2 = TimeWarning.New("RPC_SetCommand", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.CallsPerSecond.Test(1558722905u, "RPC_SetCommand", this, player, 5uL))
+						{
+							return true;
+						}
+						if (!RPC_Server.IsVisible.Test(1558722905u, "RPC_SetCommand", this, player, 3f))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage msg2 = rPCMessage;
+							RPC_SetCommand(msg2);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex)
+					{
+						Debug.LogException(ex);
+						player.Kick("RPC Error in RPC_SetCommand");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
+			if (rpc == 1052196345 && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - SERVER_RequestOpenPanel"));
+				}
+				TimeWarning val2 = TimeWarning.New("SERVER_RequestOpenPanel", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.CallsPerSecond.Test(1052196345u, "SERVER_RequestOpenPanel", this, player, 3uL))
+						{
+							return true;
+						}
+						if (!RPC_Server.IsVisible.Test(1052196345u, "SERVER_RequestOpenPanel", this, player, 3f))
+						{
+							return true;
+						}
+						if (!RPC_Server.MaxDistance.Test(1052196345u, "SERVER_RequestOpenPanel", this, player, 3f))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage msg3 = rPCMessage;
+							SERVER_RequestOpenPanel(msg3);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex2)
+					{
+						Debug.LogException(ex2);
+						player.Kick("RPC Error in SERVER_RequestOpenPanel");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+		return base.OnRpcMessage(player, rpc, msg);
+	}
+
+	public override void Load(LoadInfo info)
+	{
+		base.Load(info);
+		if (info.msg.commandBlock != null)
+		{
+			currentCommand = info.msg.commandBlock.currentCommand;
+			lastPlayerID = info.msg.commandBlock.lastPlayerID;
+		}
+	}
+
+	public override void Save(SaveInfo info)
+	{
+		base.Save(info);
+		if (info.forDisk)
+		{
+			if (info.msg.commandBlock == null)
+			{
+				info.msg.commandBlock = Pool.Get<CommandBlock>();
+			}
+			info.msg.commandBlock.currentCommand = currentCommand;
+			info.msg.commandBlock.lastPlayerID = lastPlayerID;
+		}
+	}
+
+	public override void IOStateChanged(int inputAmount, int inputSlot)
+	{
+		//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a6: Unknown result type (might be due to invalid IL or missing references)
+		base.IOStateChanged(inputAmount, inputSlot);
+		if (!commands_enabled)
+		{
+			currentPower = inputAmount;
+			return;
+		}
+		if (inputAmount == 0 || currentPower > 0)
+		{
+			currentPower = inputAmount;
+			return;
+		}
+		if (string.IsNullOrEmpty(currentCommand))
+		{
+			currentPower = inputAmount;
+			return;
+		}
+		if (log_executions)
+		{
+			Debug.Log((object)("Executing \"" + currentCommand + "\" via CommandBlock"));
+		}
+		Option val = Option.Server;
+		((Option)(ref val)).FromCommandBlock = true;
+		if (use_player)
+		{
+			BasePlayer basePlayer = BasePlayer.FindByID(lastPlayerID);
+			if ((Object)(object)basePlayer != (Object)null && basePlayer.Connection != null)
+			{
+				Option server = Option.Server;
+				val = ((Option)(ref server)).FromConnection(basePlayer.Connection);
+			}
+		}
+		ConsoleSystem.Run(val, currentCommand, Array.Empty<object>());
+		currentPower = inputAmount;
+	}
+
+	public override int ConsumptionAmount()
+	{
+		return 0;
+	}
+
+	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
+	[RPC_Server.MaxDistance(3f)]
+	[RPC_Server.CallsPerSecond(3uL)]
+	public void SERVER_RequestOpenPanel(RPCMessage msg)
+	{
+		BasePlayer player = msg.player;
+		if (!((Object)(object)player == (Object)null) && (player.IsAdmin || player.IsDeveloper))
+		{
+			if (!commands_enabled)
+			{
+				player.ShowToast(GameTip.Styles.Error, disabledErrorPhrase, true);
+			}
+			ClientRPC(RpcTarget.Player("CLIENT_OpenPanel", player), currentCommand);
+		}
+	}
+
+	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
+	[RPC_Server.CallsPerSecond(5uL)]
+	public void RPC_SetCommand(RPCMessage msg)
+	{
+		BasePlayer player = msg.player;
+		if (!((Object)(object)player == (Object)null) && (player.IsAdmin || player.IsDeveloper))
+		{
+			string text = msg.read.String(256, false);
+			currentCommand = text;
+			lastPlayerID = player.userID.Get();
+		}
+	}
+}
+
+
+using System;
 using System.Collections.Generic;
 using ConVar;
 using Facepunch;
@@ -667,6 +1190,7 @@ public class ComputerStation : BaseMountable
 
 	public ComputerMenu computerMenu;
 
+	[NonSerialized]
 	public EntityRef currentlyControllingEnt;
 
 	private EntityRef<IOEntity> spawnedIo;
@@ -2331,7 +2855,7 @@ using ProtoBuf;
 using UnityEngine;
 using UnityEngine.Assertions;
 
-public class ContainerIOEntity : IOEntity, IItemContainerEntity, IIdealSlotEntity, ILootableEntity, IInventoryProvider, LootPanel.IHasLootPanel, IContainerSounds
+public class ContainerIOEntity : IOEntity, IItemContainerEntity, IIdealSlotEntity, ILootableEntity, IInventoryProvider, IHasLootPanel, IContainerSounds
 {
 	[Header("ContainerIOEntity")]
 	public ItemDefinition onlyAllowedItem;
@@ -2983,10 +3507,10 @@ public class CopyPasteEntity : PointEntity
 			select Path.GetFileNameWithoutExtension(x)).ToArray();
 	}
 
-	[RPC_Server.IgnoreProtoFieldOrder]
 	[RPC_Server]
-	[RPC_Server.IgnoreProtoFieldOperationLimit]
 	[RPC_Server.IgnoreProtoNonFiniteValues]
+	[RPC_Server.IgnoreProtoFieldOrder]
+	[RPC_Server.IgnoreProtoFieldOperationLimit]
 	public void Paste(RPCMessage rpc)
 	{
 		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
@@ -3171,6 +3695,18 @@ public class CustomDoorManipulator : DoorManipulator
 			flagsUpdateScope.Set(Flags.On, (Object)(object)targetDoor != (Object)null);
 		}
 		entityRef.Set(newTargetDoor);
+	}
+
+	public override void OnParentReskinned(NetworkableId oldParentID, BaseEntity newParent)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+		base.OnParentReskinned(oldParentID, newParent);
+		if (entityRef.uid == oldParentID)
+		{
+			SetTargetDoor(newParent as Door);
+		}
 	}
 
 	public override void DoAction(DoorEffect action)
@@ -3483,6 +4019,7 @@ public class DartsGameBoard : BaseCombatEntity
 	[Header("Throwing Reticle Options")]
 	public AnimationCurve accuracyCurve = AnimationCurve.Constant(0f, 1f, 1f);
 
+	[NonSerialized]
 	public List<DartsGameLeaderboardEntry> Leaderboard;
 
 	public static readonly int[] ScoreSlices = new int[20]
@@ -4083,9 +4620,9 @@ public class DartsGameBoard : BaseCombatEntity
 		}
 	}
 
+	[RPC_Server]
 	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server.CallsPerSecond(1uL)]
-	[RPC_Server]
 	public void RPC_StartSinglePlayerGame(RPCMessage msg)
 	{
 		if (GameController == null)
@@ -4104,8 +4641,8 @@ public class DartsGameBoard : BaseCombatEntity
 	}
 
 	[RPC_Server]
-	[RPC_Server.CallsPerSecond(1uL)]
 	[RPC_Server.MaxDistance(3f)]
+	[RPC_Server.CallsPerSecond(1uL)]
 	public void RPC_StartMultiplayerGame(RPCMessage msg)
 	{
 		if (GameController == null)
@@ -4122,9 +4659,9 @@ public class DartsGameBoard : BaseCombatEntity
 		}
 	}
 
-	[RPC_Server.CallsPerSecond(1uL)]
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
+	[RPC_Server.CallsPerSecond(1uL)]
 	public void RPC_EndGame(RPCMessage msg)
 	{
 		if (CanEndGame(msg.player))
@@ -4144,8 +4681,8 @@ public class DartsGameBoard : BaseCombatEntity
 		lastUsedDart = 0;
 	}
 
-	[RPC_Server.CallsPerSecond(1uL)]
 	[RPC_Server]
+	[RPC_Server.CallsPerSecond(1uL)]
 	public void RPC_ReceiveDartThrow(RPCMessage msg)
 	{
 		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
@@ -4191,9 +4728,9 @@ public class DartsGameBoard : BaseCombatEntity
 		}
 	}
 
-	[RPC_Server.InputValidation(new Type[] { typeof(float) })]
-	[RPC_Server.CallsPerSecond(1uL)]
 	[RPC_Server]
+	[RPC_Server.CallsPerSecond(1uL)]
+	[RPC_Server.InputValidation(new Type[] { typeof(float) })]
 	public void RPC_UpdateThrowTimer(RPCMessage msg)
 	{
 		float timeTaken = Mathf.Clamp(msg.read.Float(), 0f, DartsGame.maxThrowTimer);
@@ -4719,8 +5256,8 @@ public class DecayEntity : BaseCombatEntity
 		return player.IsBuildingAuthed(((Component)this).transform.position, ((Component)this).transform.rotation, bounds);
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	public void DoDemolish(RPCMessage msg)
 	{
 		if (msg.player.CanInteract() && CanDemolish(msg.player) && Interface.CallHook("OnStructureDemolish", (object)this, (object)msg.player, (object)false) == null)
@@ -5085,27 +5622,32 @@ public class DecayEntity : BaseCombatEntity
 		}
 	}
 
+	public override void DestroyShared()
+	{
+		if (base.isServer)
+		{
+			BuildingManager.server.CheckSplit(this);
+		}
+		base.DestroyShared();
+	}
+
 	public override void DoServerDestroy()
 	{
 		base.DoServerDestroy();
 		BuildingManager.server.Remove(this);
 		BuildingManager.server.StopDecayTick(this);
 		EnsureUpkeepCostRemoved();
-		BuildingManager.server.CheckSplit(this);
 		QueueNavmeshRebuild();
 	}
 
 	protected void QueueNavmeshRebuild()
 	{
+		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
 		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		if (!AI.useUnityNavmesh)
-		{
-			RustNavigation instance = RustNavigation.Instance;
-			OBB val = WorldSpaceBounds();
-			instance.RebuildTilesInBounds(((OBB)(ref val)).ToBounds());
-		}
+		RustNavigation instance = RustNavigation.Instance;
+		OBB val = WorldSpaceBounds();
+		instance.RebuildTilesInBounds(((OBB)(ref val)).ToBounds());
 	}
 
 	public override bool ShouldUseCastNoClipChecks()
@@ -5128,22 +5670,46 @@ public class DecayEntity : BaseCombatEntity
 		}
 	}
 
+	private bool IsHighWall()
+	{
+		Upkeep upkeep = PrefabAttribute.server.Find<Upkeep>(base.prefabID);
+		if (upkeep != null)
+		{
+			return upkeep.highWall;
+		}
+		return false;
+	}
+
+	public float GetNearbyBuildingBlockRadius()
+	{
+		if (!IsHighWall())
+		{
+			return 1.5f;
+		}
+		return 16f;
+	}
+
 	public BuildingBlock GetNearbyBuildingBlock()
 	{
 		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
 		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007e: Unknown result type (might be due to invalid IL or missing references)
 		float num = float.MaxValue;
 		BuildingBlock buildingBlock = null;
 		Vector3 position = PivotPoint();
 		List<BuildingBlock> list = Pool.Get<List<BuildingBlock>>();
-		Upkeep upkeep = PrefabAttribute.server.Find<Upkeep>(base.prefabID);
-		bool flag = upkeep != null && upkeep.highWall;
-		Vis.Entities(position, flag ? 16f : 1.5f, list, 136314880, (QueryTriggerInteraction)2);
+		bool flag = IsHighWall();
+		Vis.Entities(position, GetNearbyBuildingBlockRadius(), list, 136314880, (QueryTriggerInteraction)2);
+		HasParentBoat(out var parentBoat);
 		for (int i = 0; i < list.Count; i++)
 		{
 			BuildingBlock buildingBlock2 = list[i];
+			buildingBlock2.HasParentBoat(out var parentBoat2);
+			if ((Object)(object)parentBoat2 != (Object)(object)parentBoat)
+			{
+				continue;
+			}
 			if (flag)
 			{
 				if ((Object)(object)buildingBlock == (Object)null)
@@ -7732,21 +8298,16 @@ public class DeepSeaManager : PointEntity<DeepSeaManager>
 		for (int i = 0; i < ServerIslands.Count; i++)
 		{
 			DeepSeaIsland deepSeaIsland = ServerIslands[i];
-			if ((Object)(object)deepSeaIsland == (Object)null || (Object)(object)deepSeaIsland.monumentNavMesh == (Object)null)
+			if (!((Object)(object)deepSeaIsland == (Object)null) && !((Object)(object)deepSeaIsland.monumentNavMesh == (Object)null))
 			{
-				continue;
-			}
-			if (AI.move)
-			{
-				yield return ((MonoBehaviour)deepSeaIsland).StartCoroutine(deepSeaIsland.UpdateNavMesh());
-				if (AI.useUnityNavmesh)
+				if (AI.move)
 				{
-					yield return WaitNavMeshInterval;
+					yield return ((MonoBehaviour)deepSeaIsland).StartCoroutine(deepSeaIsland.UpdateNavMesh());
 				}
-			}
-			else
-			{
-				deepSeaIsland.GenerateNavMesh();
+				else
+				{
+					deepSeaIsland.GenerateNavMesh();
+				}
 			}
 		}
 	}
@@ -8639,24 +9200,24 @@ public class DeployableBoomBox : ContainerIOEntity, ICassettePlayer, IAudioConne
 	}
 
 	[RPC_Server]
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server.CallsPerSecond(2uL)]
+	[RPC_Server.IsVisible(3f)]
 	public void ServerTogglePlay(RPCMessage msg)
 	{
 		BoxController.ServerTogglePlay(msg);
 	}
 
-	[RPC_Server.IsVisible(3f)]
-	[RPC_Server.CallsPerSecond(2uL)]
 	[RPC_Server]
+	[RPC_Server.CallsPerSecond(2uL)]
+	[RPC_Server.IsVisible(3f)]
 	public void Server_UpdateRadioIP(RPCMessage msg)
 	{
 		BoxController.Server_UpdateRadioIP(msg);
 	}
 
-	[RPC_Server.IsVisible(3f)]
-	[RPC_Server.CallsPerSecond(5uL)]
 	[RPC_Server]
+	[RPC_Server.CallsPerSecond(5uL)]
+	[RPC_Server.IsVisible(3f)]
 	private void Server_UpdateVolume(RPCMessage msg)
 	{
 		if (IsOn())
@@ -8907,8 +9468,8 @@ public class DeployedFigurine : BaseCombatEntity
 		return base.OnRpcMessage(player, rpc, msg);
 	}
 
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
 	private void Server_Poke(RPCMessage msg)
 	{
 		if (CanWobble() && !((Object)(object)msg.player == (Object)null))
@@ -9033,9 +9594,9 @@ public class DeployedRecorder : StorageContainer, ICassettePlayer
 		return base.OnRpcMessage(player, rpc, msg);
 	}
 
+	[RPC_Server]
 	[RPC_Server.CallsPerSecond(2uL)]
 	[RPC_Server.IsVisible(3f)]
-	[RPC_Server]
 	public void ServerTogglePlay(RPCMessage msg)
 	{
 		bool play = ((Stream)(object)msg.read).ReadByte() == 1;
@@ -9354,8 +9915,8 @@ public class Deployer : HeldEntity
 		return true;
 	}
 
-	[RPC_Server.IsActiveItem]
 	[RPC_Server]
+	[RPC_Server.IsActiveItem]
 	private void DoDeploy(RPCMessage msg)
 	{
 		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
@@ -9903,8 +10464,8 @@ public class DieselEngine : StorageContainer
 		}
 	}
 
-	[RPC_Server.IsVisible(6f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(6f)]
 	public void EngineSwitch(RPCMessage msg)
 	{
 		if (Interface.CallHook("OnDieselEngineToggle", (object)this, (object)msg.player) != null)
@@ -10095,6 +10656,7 @@ public class DigitalClock : IOEntity, INotifyLOD
 
 	public GameObjectRef clockConfigPanel;
 
+	[NonSerialized]
 	public List<Alarm> alarms = new List<Alarm>();
 
 	[HideInInspector]
@@ -10256,10 +10818,10 @@ public class DigitalClock : IOEntity, INotifyLOD
 		}
 	}
 
+	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
 	[RPC_Server.CallsPerSecond(5uL)]
 	[RPC_Server.MaxRepeatedElements(5)]
-	[RPC_Server.IsVisible(3f)]
-	[RPC_Server]
 	public void RPC_SetAlarms(RPCMessage msg)
 	{
 		if (!CanPlayerAdmin(msg.player))
@@ -11044,8 +11606,8 @@ public class DiverPropulsionVehicle : BaseMountable, IEngineControllerUser, IEnt
 
 	private BoxCollider characterBoxCollider;
 
-	[SerializeField]
 	[Header("DPV")]
+	[SerializeField]
 	private Buoyancy buoyancy;
 
 	[SerializeField]
@@ -11100,8 +11662,8 @@ public class DiverPropulsionVehicle : BaseMountable, IEngineControllerUser, IEnt
 	[SerializeField]
 	private float maxRollDegrees = 30f;
 
-	[SerializeField]
 	[Header("DPV - UI")]
+	[SerializeField]
 	private Canvas dashboardCanvas;
 
 	[SerializeField]
@@ -11122,8 +11684,8 @@ public class DiverPropulsionVehicle : BaseMountable, IEngineControllerUser, IEnt
 	[SerializeField]
 	private RustText healthWarningText;
 
-	[SerializeField]
 	[Header("DPV - FX")]
+	[SerializeField]
 	private Transform leftHandGrip;
 
 	[SerializeField]
@@ -11751,10 +12313,9 @@ using Oxide.Core;
 using ProtoBuf;
 using Rust;
 using Rust.Ai.Gen2.Nav;
-using Unity.AI.Navigation;
 using UnityEngine;
-using UnityEngine.AI;
 using UnityEngine.Assertions;
+using UnityEngine.Serialization;
 
 public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 {
@@ -11787,7 +12348,8 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 
 	public bool isSecurityDoor;
 
-	public bool canReverseOpen;
+	[FormerlySerializedAs("canReverseOpen")]
+	public bool opensAwayFromPlayer;
 
 	public TriggerNotify[] vehiclePhysBoxes;
 
@@ -11817,19 +12379,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 
 	public const Flags ReverseOpen = Flags.Reserved1;
 
-	public NavMeshModifierVolume NavMeshVolumeAnimals;
-
-	public NavMeshModifierVolume NavMeshVolumeHumanoids;
-
 	public NPCDoorTriggerBox NpcTriggerBox;
-
-	public NavMeshLink NavMeshLink;
-
-	private static int nonWalkableArea = -1;
-
-	private static int animalAgentTypeId = -1;
-
-	private static int humanoidAgentTypeId = -1;
 
 	private float decayResetTimeLast = float.NegativeInfinity;
 
@@ -11853,7 +12403,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 
 	private bool navGateIsGate;
 
-	private static readonly Dictionary<uint, NavGateCacheEntry> navGateCacheByPrefab = new Dictionary<uint, NavGateCacheEntry>();
+	private static readonly Dictionary<(uint prefabID, bool opensAwayFromPlayer), NavGateCacheEntry> navGateCacheByPrefab = new Dictionary<(uint, bool), NavGateCacheEntry>();
 
 	private static readonly string[] NavGateLeafBoneNames = new string[7] { "hinge_L", "hinge_R", "hatch_L", "hatch_R", "gate_l", "gate_r", "gate_lock" };
 
@@ -12309,10 +12859,6 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		if (base.isServer)
 		{
 			decayResetTimeLast = float.NegativeInfinity;
-			if (isSecurityDoor && (Object)(object)NavMeshLink != (Object)null)
-			{
-				SetNavMeshLinkEnabled(wantsOn: false);
-			}
 			woundedCloses.Clear();
 			woundedOpens.Clear();
 		}
@@ -12325,43 +12871,16 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		info.msg.door.canNpcOpen = canNpcOpen;
 		info.msg.door.canHandOpen = canHandOpen;
 		info.msg.door.isSecurityDoor = isSecurityDoor;
+		info.msg.door.opensAwayFromPlayer = opensAwayFromPlayer;
 	}
 
 	public override void ServerInit()
 	{
-		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00db: Unknown result type (might be due to invalid IL or missing references)
 		InitializeNavGate();
 		base.ServerInit();
-		if (nonWalkableArea < 0)
-		{
-			nonWalkableArea = NavMesh.GetAreaFromName("Not Walkable");
-		}
-		if (animalAgentTypeId < 0)
-		{
-			NavMeshBuildSettings settingsByIndex = NavMesh.GetSettingsByIndex(1);
-			animalAgentTypeId = ((NavMeshBuildSettings)(ref settingsByIndex)).agentTypeID;
-		}
-		if ((Object)(object)NavMeshVolumeAnimals == (Object)null)
-		{
-			NavMeshVolumeAnimals = ((Component)this).gameObject.AddComponent<NavMeshModifierVolume>();
-			NavMeshVolumeAnimals.area = nonWalkableArea;
-			NavMeshVolumeAnimals.AddAgentType(animalAgentTypeId);
-			NavMeshVolumeAnimals.center = Vector3.zero;
-			NavMeshVolumeAnimals.size = Vector3.one;
-		}
 		if (!Application.isLoadingSave)
 		{
 			InitializeNpcInteraction();
-		}
-		AIInformationZone forPoint = AIInformationZone.GetForPoint(((Component)this).transform.position);
-		if ((Object)(object)forPoint != (Object)null && (Object)(object)NavMeshLink == (Object)null)
-		{
-			NavMeshLink = forPoint.GetClosestNavMeshLink(((Component)this).transform.position);
 		}
 		DisableVehiclePhysBox();
 		UpdateColliderStates();
@@ -12370,47 +12889,13 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 
 	private void InitializeNpcInteraction()
 	{
-		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fe: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00dd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
 		if (HasSlot(Slot.Lock))
 		{
 			canNpcOpen = false;
 		}
-		if (!canNpcOpen)
+		if (canNpcOpen && (Object)(object)NpcTriggerBox == (Object)null)
 		{
-			if (humanoidAgentTypeId < 0)
-			{
-				NavMeshBuildSettings settingsByIndex = NavMesh.GetSettingsByIndex(0);
-				humanoidAgentTypeId = ((NavMeshBuildSettings)(ref settingsByIndex)).agentTypeID;
-			}
-			if ((Object)(object)NavMeshVolumeHumanoids == (Object)null)
-			{
-				NavMeshVolumeHumanoids = ((Component)this).gameObject.AddComponent<NavMeshModifierVolume>();
-				NavMeshVolumeHumanoids.area = nonWalkableArea;
-				NavMeshVolumeHumanoids.AddAgentType(humanoidAgentTypeId);
-				NavMeshVolumeHumanoids.center = Vector3.zero;
-				NavMeshVolumeHumanoids.size = Vector3.one + Vector3.up + Vector3.forward;
-			}
-		}
-		else if ((Object)(object)NpcTriggerBox == (Object)null)
-		{
-			if (isSecurityDoor && AI.useUnityNavmesh)
-			{
-				NavMeshObstacle obj = ((Component)this).gameObject.AddComponent<NavMeshObstacle>();
-				obj.carving = true;
-				obj.center = Vector3.zero;
-				obj.size = Vector3.one;
-				obj.shape = (NavMeshObstacleShape)1;
-			}
 			NpcTriggerBox = new GameObject("NpcTriggerBox").AddComponent<NPCDoorTriggerBox>();
 			NpcTriggerBox.Setup(this);
 		}
@@ -12451,33 +12936,34 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 
 	private void InitializeNavGate()
 	{
-		//IL_021f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02c8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02db: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0274: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0276: Unknown result type (might be due to invalid IL or missing references)
-		//IL_026b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0308: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0314: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0381: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0383: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03ae: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03b3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04b5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04ba: Unknown result type (might be due to invalid IL or missing references)
-		//IL_043a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_043f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0457: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0227: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02d1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02e4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_027c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_027e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0273: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0311: Unknown result type (might be due to invalid IL or missing references)
+		//IL_031d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0385: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0387: Unknown result type (might be due to invalid IL or missing references)
+		//IL_03b2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_03b7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_04b4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_04b9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_043e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0443: Unknown result type (might be due to invalid IL or missing references)
+		//IL_045b: Unknown result type (might be due to invalid IL or missing references)
 		navGateIsGate = false;
 		navGateMovingColliders = null;
 		navGateSwingRoots = null;
 		navGateLeafRestSlabs = null;
-		if (AI.useUnityNavmesh || !RustNavDoorGates.gatesEnabled || !AllowNavGate)
+		if (!RustNavDoorGates.gatesEnabled || !AllowNavGate)
 		{
 			return;
 		}
+		(uint, bool) key = (base.prefabID, opensAwayFromPlayer);
 		NavGateCacheEntry value;
-		bool flag = navGateCacheByPrefab.TryGetValue(base.prefabID, out value);
+		bool flag = navGateCacheByPrefab.TryGetValue(key, out value);
 		if (flag && !value.isGate)
 		{
 			return;
@@ -12592,7 +13078,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 					navGateLeafRestSlabs = null;
 					if (!flag)
 					{
-						navGateCacheByPrefab[base.prefabID] = new NavGateCacheEntry
+						navGateCacheByPrefab[key] = new NavGateCacheEntry
 						{
 							isGate = false
 						};
@@ -12637,7 +13123,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 				navGateIsGate = true;
 				if (!flag && !flag3)
 				{
-					navGateCacheByPrefab[base.prefabID] = new NavGateCacheEntry
+					navGateCacheByPrefab[key] = new NavGateCacheEntry
 					{
 						isGate = true,
 						leafRestSlabs = navGateLeafRestSlabs,
@@ -12671,13 +13157,13 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		if (((Behaviour)val).isActiveAndEnabled)
 		{
 			val.SetBool(openHash, false);
-			if (canReverseOpen)
+			if (opensAwayFromPlayer)
 			{
 				val.SetBool(reverseOpenHash, false);
 			}
 			val.Update(0f);
 			val.Update(20f);
-			if (canReverseOpen)
+			if (opensAwayFromPlayer)
 			{
 				val.SetBool(reverseOpenHash, HasFlag(Flags.Reserved1));
 			}
@@ -12705,7 +13191,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		}
 		navGateLeafRestSlabs = new List<Bounds>();
 		val.SetBool(openHash, true);
-		if (canReverseOpen)
+		if (opensAwayFromPlayer)
 		{
 			val.SetBool(reverseOpenHash, false);
 		}
@@ -12713,7 +13199,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		val.Update(20f);
 		MeasureLeafRestSlabs();
 		navGateLeafReverseSlabStart = navGateLeafRestSlabs.Count;
-		if (canReverseOpen)
+		if (opensAwayFromPlayer)
 		{
 			val.SetBool(openHash, false);
 			val.Update(0f);
@@ -13027,7 +13513,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		}
 		int num;
 		int num2;
-		if (canReverseOpen && HasFlag(Flags.Reserved1))
+		if (opensAwayFromPlayer && HasFlag(Flags.Reserved1))
 		{
 			num = ((navGateLeafReverseSlabStart < navGateLeafRestSlabs.Count) ? 1 : 0);
 			if (num != 0)
@@ -13083,6 +13569,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 			canNpcOpen = info.msg.door.canNpcOpen;
 			canHandOpen = info.msg.door.canHandOpen;
 			isSecurityDoor = info.msg.door.isSecurityDoor;
+			opensAwayFromPlayer = info.msg.door.opensAwayFromPlayer;
 		}
 	}
 
@@ -13125,10 +13612,6 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		{
 			SendNetworkUpdateImmediate();
 		}
-		if (isSecurityDoor && (Object)(object)NavMeshLink != (Object)null)
-		{
-			SetNavMeshLinkEnabled(open);
-		}
 		if (!suppressBlockageChecks && (!open || checkPhysBoxesOnOpen))
 		{
 			StartCheckingForBlockages(open);
@@ -13152,30 +13635,13 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		return baseLock.GetPlayerLockPermission(player);
 	}
 
-	public void SetNavMeshLinkEnabled(bool wantsOn)
-	{
-		if ((Object)(object)NavMeshLink != (Object)null)
-		{
-			if (wantsOn)
-			{
-				((Component)NavMeshLink).gameObject.SetActive(true);
-				((Behaviour)NavMeshLink).enabled = true;
-			}
-			else
-			{
-				((Behaviour)NavMeshLink).enabled = false;
-				((Component)NavMeshLink).gameObject.SetActive(false);
-			}
-		}
-	}
-
 	protected virtual bool CanDoorBeOpened()
 	{
 		return true;
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	protected void RPC_OpenDoor(RPCMessage rpc)
 	{
 		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
@@ -13217,7 +13683,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 				decayResetTimeLast = Time.realtimeSinceStartup;
 			}
 		}
-		if (canReverseOpen)
+		if (opensAwayFromPlayer)
 		{
 			Vector3 val = ((Component)this).transform.InverseTransformPoint(((Component)rpc.player).transform.position);
 			SetFlagLocal(Flags.Reserved1, val.x > 0f);
@@ -13230,10 +13696,6 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		{
 			SetFlagLocal(Flags.Open, b: true);
 			SendNetworkUpdateImmediate();
-		}
-		if (isSecurityDoor && (Object)(object)NavMeshLink != (Object)null)
-		{
-			SetNavMeshLinkEnabled(wantsOn: true);
 		}
 		if (checkPhysBoxesOnOpen)
 		{
@@ -13329,10 +13791,6 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		{
 			SetFlagLocal(Flags.Open, b: false);
 			SendNetworkUpdateImmediate();
-			if (isSecurityDoor && (Object)(object)NavMeshLink != (Object)null)
-			{
-				SetNavMeshLinkEnabled(wantsOn: false);
-			}
 			Analytics.Azure.OnBaseInteract(rpc.player, this);
 			StartCheckingForBlockages(isOpening: false);
 			OnPlayerClosedDoor(rpc.player);
@@ -13369,8 +13827,8 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		Interface.CallHook("OnDoorKnocked", (object)this, (object)rpc.player);
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	private void RPC_ToggleHatch(RPCMessage rpc)
 	{
 		if (!rpc.player.CanInteract(usableWhileCrawling: true) || !hasHatch)
@@ -13667,7 +14125,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		}
 		bool flag2 = HasFlag(Flags.Open);
 		bool flag3 = HasFlag(Flags.Reserved1);
-		if (checkPhysBoxesOnOpen && !canReverseOpen && !IgnoreBlockageDotCheck)
+		if (checkPhysBoxesOnOpen && !opensAwayFromPlayer && !IgnoreBlockageDotCheck)
 		{
 			bool flag4 = true;
 			TriggerNotify[] array = vehiclePhysBoxes;
@@ -13700,7 +14158,7 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 	protected override void ApplySubAnimationParameters(bool init, Animator toAnimator)
 	{
 		base.ApplySubAnimationParameters(init, toAnimator);
-		if (canReverseOpen)
+		if (opensAwayFromPlayer)
 		{
 			toAnimator.SetBool(reverseOpenHash, HasFlag(Flags.Reserved1));
 		}
@@ -13722,9 +14180,9 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		{
 			ReparentDisabledExplosives();
 		}
-		if (base.isServer && ((old ^ next) & Flags.Open) != 0)
+		if (base.isServer && ((old ^ next) & (Flags.Open | Flags.Reserved3)) != 0)
 		{
-			RoomOcclusionManager.OnPortalStateChanged(this, (next & Flags.Open) != 0);
+			RoomOcclusionManager.OnDoorwayStateChanged(this, IsOpen() || IsDoorHatchOpen());
 		}
 		if (base.isServer && ((old ^ next) & Flags.Open) != 0)
 		{
@@ -13791,14 +14249,23 @@ public class Door : AnimatedBuildingBlock, INotifyTrigger, ISimpleUpgradable
 		return (Object)(object)GetSlot(Slot.Lock) != (Object)null;
 	}
 
+	public bool IsDoorHatchOpen()
+	{
+		if (hasHatch)
+		{
+			return HasFlag(Flags.Reserved3);
+		}
+		return false;
+	}
+
 	public void DoUpgrade(BasePlayer player, ItemDefinition upgradeItem)
 	{
 		SimpleUpgrade.DoUpgrade(this, player, upgradeItem);
 	}
 
-	[RPC_Server.IsVisible(3f)]
-	[RPC_Server.CallsPerSecond(5uL)]
 	[RPC_Server]
+	[RPC_Server.CallsPerSecond(5uL)]
+	[RPC_Server.IsVisible(3f)]
 	public void DoSimpleUpgrade(RPCMessage msg)
 	{
 		if (base.SecondsSinceAttacked < 30f)
@@ -13972,8 +14439,8 @@ public class DoorCloser : BaseEntity
 		}
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	public void RPC_Take(RPCMessage rpc)
 	{
 		if (Interface.CallHook("ICanPickupEntity", (object)rpc.player, (object)this) != null || !rpc.player.CanInteract() || !rpc.player.CanBuild())
@@ -14075,9 +14542,6 @@ public class Drone : RemoteControlEntity, IRemoteControllableClientCallbacks, IR
 
 	[ServerVar]
 	public static bool disableSamTargeting;
-
-	[ServerVar(Help = "Radius at which a SAM missile's proximity fuse detonates against drones, capped by the missile's 20m trigger sphere")]
-	public static float samProximityFuseRadius = 10f;
 
 	[ClientVar(ClientAdmin = true)]
 	public static float windTimeDivisor = 10f;
@@ -14197,6 +14661,20 @@ public class Drone : RemoteControlEntity, IRemoteControllableClientCallbacks, IR
 	public DroneInputState currentInput;
 
 	public float lastInputTime;
+
+	private const float YawReferenceInterval = 1f / 32f;
+
+	private const float MinYawInterval = 1f / 128f;
+
+	private const float MaxYawInterval = 0.25f;
+
+	private float lastYawTime;
+
+	private int lastYawFrame = -1;
+
+	private float yawInterval = 1f / 32f;
+
+	private float frameYaw;
 
 	public double lastCollision = -1000.0;
 
@@ -14382,7 +14860,15 @@ public class Drone : RemoteControlEntity, IRemoteControllableClientCallbacks, IR
 			Vector3 val = new Vector3((float)num2, 0f, (float)num);
 			reference.movement = ((Vector3)(ref val)).normalized;
 			currentInput.throttle = (inputState.IsDown(BUTTON.SPRINT) ? 1 : 0) + (inputState.IsDown(BUTTON.DUCK) ? (-1) : 0);
-			currentInput.yaw = inputState.current.mouseDelta.x;
+			if (Time.frameCount != lastYawFrame)
+			{
+				yawInterval = Mathf.Clamp(Time.time - lastYawTime, 1f / 128f, 0.25f);
+				lastYawTime = Time.time;
+				lastYawFrame = Time.frameCount;
+				frameYaw = 0f;
+			}
+			frameYaw += inputState.current.mouseDelta.x;
+			currentInput.yaw = frameYaw * (1f / 32f / yawInterval);
 			currentInput.pitch = inputState.current.mouseDelta.y;
 			if (inputState.WasJustPressed(BUTTON.FIRE_PRIMARY))
 			{
@@ -14733,21 +15219,6 @@ public class Drone : RemoteControlEntity, IRemoteControllableClientCallbacks, IR
 		}
 	}
 
-	public void OnTriggerStay(Collider other)
-	{
-		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		if (base.isServer && ((Component)other).CompareTag("MLRSRocketTrigger"))
-		{
-			TimedExplosive componentInParent = ((Component)other).GetComponentInParent<TimedExplosive>();
-			if (!((Object)(object)componentInParent == (Object)null) && !(Vector3.Distance(((Component)componentInParent).transform.position, CenterPoint()) > samProximityFuseRadius))
-			{
-				Hurt(base.health * 2f, DamageType.Explosion, componentInParent.creatorEntity, useProtection: false);
-				componentInParent.Explode();
-			}
-		}
-	}
-
 	public override void Hurt(HitInfo info)
 	{
 		base.Hurt(info);
@@ -14988,7 +15459,7 @@ using ProtoBuf;
 using UnityEngine;
 using UnityEngine.Assertions;
 
-public class DroppedItemContainer : BaseCombatEntity, LootPanel.IHasLootPanel, IContainerSounds, ILootableEntity, IInventoryProvider
+public class DroppedItemContainer : BaseCombatEntity, IHasLootPanel, IContainerSounds, ILootableEntity, IInventoryProvider, Hopper.IHopperTarget
 {
 	public string lootPanelName = "generic";
 
@@ -15019,6 +15490,7 @@ public class DroppedItemContainer : BaseCombatEntity, LootPanel.IHasLootPanel, I
 	[NonSerialized]
 	private bool firstLooted;
 
+	[NonSerialized]
 	public ItemContainer inventory;
 
 	public Phrase LootPanelTitle => Phrase.op_Implicit(playerName);
@@ -15044,6 +15516,14 @@ public class DroppedItemContainer : BaseCombatEntity, LootPanel.IHasLootPanel, I
 	public ulong LastLootedBy { get; set; }
 
 	public BasePlayer LastLootedByPlayer { get; set; }
+
+	public BaseEntity ToEntity => this;
+
+	public Rigidbody Rigidbody => ((Component)this).GetComponent<Rigidbody>();
+
+	public int NumberOfItemsToTransfer => inventory.itemList.Count;
+
+	public float EndPositionToleranceMultiplier => 2f;
 
 	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
 	{
@@ -15379,6 +15859,48 @@ public class DroppedItemContainer : BaseCombatEntity, LootPanel.IHasLootPanel, I
 		list.Add(inventory);
 	}
 
+	public override bool ShouldInheritNetworkGroup()
+	{
+		return false;
+	}
+
+	public void PrepareForHopper()
+	{
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		flagsUpdateScope.Set(Flags.Reserved3, b: true);
+	}
+
+	public void HopperCancelled()
+	{
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		flagsUpdateScope.Set(Flags.Reserved3, b: false);
+	}
+
+	public void TransferAllItemsToContainer(ItemContainer itemContainer, Vector3 fallbackWorldPos)
+	{
+		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+		if (inventory != null && inventory.itemList != null)
+		{
+			PooledList<Item> val = Pool.Get<PooledList<Item>>();
+			try
+			{
+				((List<Item>)(object)val).AddRange((IEnumerable<Item>)inventory.itemList);
+				foreach (Item item in (List<Item>)(object)val)
+				{
+					if (!item.MoveToContainer(itemContainer))
+					{
+						item.DropAndTossUpwards(fallbackWorldPos);
+					}
+				}
+			}
+			finally
+			{
+				((IDisposable)val)?.Dispose();
+			}
+		}
+		Kill();
+	}
+
 	public override void Load(LoadInfo info)
 	{
 		base.Load(info);
@@ -15403,11 +15925,6 @@ public class DroppedItemContainer : BaseCombatEntity, LootPanel.IHasLootPanel, I
 	public bool CanLoot(BasePlayer player)
 	{
 		return !player.IsBlockedFromLootingByMountable();
-	}
-
-	public override bool ShouldInheritNetworkGroup()
-	{
-		return false;
 	}
 }
 
@@ -15550,8 +16067,8 @@ public class DudTimedExplosive : TimedExplosive, IIgniteable, ISplashable
 		return randomTimerTime * num;
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	public void RPC_Pickup(RPCMessage msg)
 	{
 		if (IsWickBurning())
@@ -15883,16 +16400,16 @@ public class EaselDeployable : DecorDeployable
 		base.OnDied(info);
 	}
 
-	[RPC_Server.MaxDistance(6f)]
-	[RPC_Server.CallsPerSecond(2uL)]
 	[RPC_Server]
+	[RPC_Server.CallsPerSecond(2uL)]
+	[RPC_Server.MaxDistance(6f)]
 	public void Server_StartPainting(RPCMessage msg)
 	{
 	}
 
+	[RPC_Server]
 	[RPC_Server.CallsPerSecond(2uL)]
 	[RPC_Server.MaxDistance(6f)]
-	[RPC_Server]
 	public void Server_StopPainting(RPCMessage msg)
 	{
 	}
@@ -16200,8 +16717,8 @@ public class ElectricalBranch : IOEntity
 		return 0;
 	}
 
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
 	[RPC_Server.CallsPerSecond(5uL)]
 	public void RPC_SetBranchOffPower(RPCMessage msg)
 	{
@@ -16853,8 +17370,8 @@ public class EngineSwitch : BaseEntity
 		return base.OnRpcMessage(player, rpc, msg);
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	public void StopEngine(RPCMessage msg)
 	{
 		MiningQuarry miningQuarry = GetParentEntity() as MiningQuarry;
@@ -16865,8 +17382,8 @@ public class EngineSwitch : BaseEntity
 		}
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	public void StartEngine(RPCMessage msg)
 	{
 		MiningQuarry miningQuarry = GetParentEntity() as MiningQuarry;
@@ -17063,8 +17580,8 @@ public class EntityPrivilege : SimplePrivilege
 		return false;
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	private void AddSelfAuthorize(RPCMessage rpc)
 	{
 		if (CanAdministrate(rpc.player))
@@ -17734,9 +18251,9 @@ public class ExcavatorSignalComputer : BaseCombatEntity
 		}
 	}
 
-	[RPC_Server.CallsPerSecond(5uL)]
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
+	[RPC_Server.CallsPerSecond(5uL)]
 	public void RequestSupplies(RPCMessage rpc)
 	{
 		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
@@ -18424,8 +18941,8 @@ public class FarmableAnimal : BaseCombatEntity
 		AnimalSunlight = Random.Range(20f, 40f);
 	}
 
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
 	private void ServerPetChicken(RPCMessage msg)
 	{
 		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
@@ -19278,7 +19795,7 @@ public class FlameThrower : AttackEntity
 		{
 			return (Item)obj;
 		}
-		return ownerPlayer.inventory.FindItemByItemName(fuelType.shortname);
+		return ownerPlayer.inventory.FindItemByItemName(fuelType.shortname, includeBackpack: false);
 	}
 
 	public override void Load(LoadInfo info)
@@ -19303,8 +19820,8 @@ public class FlameThrower : AttackEntity
 		info.msg.baseProjectile.primaryMagazine.contents = ammo;
 	}
 
-	[RPC_Server.IsActiveItem]
 	[RPC_Server]
+	[RPC_Server.IsActiveItem]
 	public void SetFiring(RPCMessage msg)
 	{
 		bool flameState = msg.read.Bit();
@@ -19361,8 +19878,8 @@ public class FlameThrower : AttackEntity
 		SetFlameState(wantsOn: false);
 	}
 
-	[RPC_Server.IsActiveItem]
 	[RPC_Server]
+	[RPC_Server.IsActiveItem]
 	public void DoReload(RPCMessage msg)
 	{
 		BasePlayer ownerPlayer = GetOwnerPlayer();
@@ -19683,8 +20200,8 @@ public class Food : BaseMelee
 		return base.OnRpcMessage(player, rpc, msg);
 	}
 
-	[RPC_Server.FromOwner]
 	[RPC_Server]
+	[RPC_Server.FromOwner]
 	[RPC_Server.CallsPerSecond(5uL)]
 	public void Consume()
 	{
@@ -20318,8 +20835,8 @@ public class FrankensteinTable : StorageContainer
 		ItemManager.DoRemoves();
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	private void RequestWakeFrankenstein(RPCMessage msg)
 	{
 		WakeFrankenstein(msg.player);
@@ -20682,8 +21199,8 @@ public class FreeableLootContainer : LootContainer
 		}
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	public void RPC_FreeCrateTimer(RPCMessage msg)
 	{
 		if (IsTiedDown())
@@ -20843,8 +21360,8 @@ public class FuelGenerator : ContainerIOEntity
 		return false;
 	}
 
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
 	public void RPC_EngineSwitch(RPCMessage msg)
 	{
 		if (Interface.CallHook("OnSwitchToggle", (object)this, (object)msg.player) == null)
@@ -21079,9 +21596,9 @@ public class GasStationCarGarage : ModularCarGarage
 		LiftHeightState = VehicleLiftState.Up;
 	}
 
+	[RPC_Server]
 	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server.IsVisible(3f)]
-	[RPC_Server]
 	public void RPC_ToggleLiftHeight(RPCMessage msg)
 	{
 		bool flag = msg.read.Bool();
@@ -21730,8 +22247,8 @@ public class GrowableEntity : BaseCombatEntity, IInstanceDataReceiver, IHeatSour
 
 	public TimeCachedValue<float> artificialTemperatureExposure;
 
-	[Help("How many miliseconds to budget for processing growable quality updates per frame")]
 	[ServerVar]
+	[Help("How many miliseconds to budget for processing growable quality updates per frame")]
 	public static float framebudgetms = 0.25f;
 
 	public const Flags GodSpawn = Flags.Reserved1;
@@ -21756,6 +22273,7 @@ public class GrowableEntity : BaseCombatEntity, IInstanceDataReceiver, IHeatSour
 
 	public float stageAge;
 
+	[NonSerialized]
 	public GrowableGenes Genes = new GrowableGenes();
 
 	public const float startingHealth = 10f;
@@ -22887,9 +23405,9 @@ public class GrowableEntity : BaseCombatEntity, IInstanceDataReceiver, IHeatSour
 		}
 	}
 
-	[RPC_Server.IsVisible(3f)]
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
+	[RPC_Server.IsVisible(3f)]
 	public void RPC_TakeClone(RPCMessage msg)
 	{
 		TakeClones(msg.player);
@@ -23055,9 +23573,9 @@ public class GrowableEntity : BaseCombatEntity, IInstanceDataReceiver, IHeatSour
 		PickFruit(msg.player);
 	}
 
+	[RPC_Server]
 	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server.IsVisible(3f)]
-	[RPC_Server]
 	public void RPC_EatFruit(RPCMessage msg)
 	{
 		PickFruit(msg.player, eat: true);
@@ -23087,8 +23605,8 @@ public class GrowableEntity : BaseCombatEntity, IInstanceDataReceiver, IHeatSour
 		PickFruit(msg.player);
 	}
 
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	public void RPC_RemoveDying(RPCMessage msg)
 	{
 		RemoveDying(msg.player);
@@ -24654,9 +25172,9 @@ public class Handcuffs : BaseMelee
 		}
 	}
 
-	[RPC_Server.CallsPerSecond(5uL)]
 	[RPC_Server]
 	[RPC_Server.FromOwner]
+	[RPC_Server.CallsPerSecond(5uL)]
 	private void RPC_ReqStartUnlockMiniGame(RPCMessage rpc)
 	{
 		BasePlayer player = rpc.player;
@@ -24693,8 +25211,8 @@ public class Handcuffs : BaseMelee
 	}
 
 	[RPC_Server]
-	[RPC_Server.CallsPerSecond(5uL)]
 	[RPC_Server.FromOwner]
+	[RPC_Server.CallsPerSecond(5uL)]
 	private void RPC_ReqCompleteUnlockMiniGame(RPCMessage rpc)
 	{
 		BasePlayer player = rpc.player;
@@ -24712,9 +25230,9 @@ public class Handcuffs : BaseMelee
 		Effect.server.Run(escapeEffect.resourcePath, player, 0u, Vector3.zero, Vector3.zero);
 	}
 
-	[RPC_Server.CallsPerSecond(5uL)]
 	[RPC_Server]
 	[RPC_Server.FromOwner]
+	[RPC_Server.CallsPerSecond(5uL)]
 	private void RPC_ReqLock(RPCMessage rpc)
 	{
 		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
@@ -25009,27 +25527,17 @@ public class HBHFSensor : BaseDetector
 		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
 		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0106: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0107: Unknown result type (might be due to invalid IL or missing references)
-		//IL_010c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_010e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0110: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0111: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0103: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0104: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0109: Unknown result type (might be due to invalid IL or missing references)
+		//IL_010d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0115: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0116: Unknown result type (might be due to invalid IL or missing references)
-		//IL_011a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_011f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0121: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0123: Unknown result type (might be due to invalid IL or missing references)
-		//IL_012a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_012f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0134: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0138: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0139: Unknown result type (might be due to invalid IL or missing references)
-		//IL_014f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0151: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0148: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014d: Unknown result type (might be due to invalid IL or missing references)
 		if (myTrigger.entityContents == null || myTrigger.entityContents.Count == 0)
 		{
 			return 0;
@@ -25057,15 +25565,13 @@ public class HBHFSensor : BaseDetector
 			if ((!flag2 || ShouldIncludeAuthorized()) && (flag2 || ShouldIncludeOthers()))
 			{
 				Vector3 val2 = basePlayer.ClosestPoint(val);
-				Vector3 val3 = val2 - val;
-				Vector3 normalized = ((Vector3)(ref val3)).normalized;
-				Vector3 val4 = val2 + normalized * 0.5f;
+				Vector3 probeEnd = default(Vector3);
 				bool flag3 = basePlayer.IsVisible(val, val2, range);
-				bool flag4 = flag3 && basePlayer.CanSee(val2, val4);
+				bool flag4 = flag3 && basePlayer.RayReachesBody(val, val2, out probeEnd);
 				bool num2 = flag3 && flag4;
 				if (DebugDraw)
 				{
-					DebugDrawPlayer(val, basePlayer, val2, val4, flag3, flag4);
+					DebugDrawPlayer(val, basePlayer, val2, probeEnd, flag3, flag4);
 				}
 				if (num2)
 				{
@@ -25361,17 +25867,17 @@ public class HeldBoomBox : HeldEntity, ICassettePlayer
 		BoxController.HurtCallback = HurtCallback;
 	}
 
-	[RPC_Server.IsActiveItem]
-	[RPC_Server.CallsPerSecond(2uL)]
 	[RPC_Server]
+	[RPC_Server.CallsPerSecond(2uL)]
+	[RPC_Server.IsActiveItem]
 	public void ServerTogglePlay(RPCMessage msg)
 	{
 		BoxController.ServerTogglePlay(msg);
 	}
 
-	[RPC_Server.IsActiveItem]
 	[RPC_Server]
 	[RPC_Server.CallsPerSecond(2uL)]
+	[RPC_Server.IsActiveItem]
 	private void Server_UpdateRadioIP(RPCMessage msg)
 	{
 		BoxController.Server_UpdateRadioIP(msg);
@@ -25567,6 +26073,9 @@ public class HeldEntity : BaseEntity
 	public bool useOwnerForward = true;
 
 	public bool CanSetLightsOn;
+
+	[Tooltip("Hold poses push the owner's arms out past their bounds, so antihack forgives arm hits along their view by antihack.limbreach")]
+	public bool extendsLimbReach;
 
 	public HolsterInfo holsterInfo;
 
@@ -26090,9 +26599,13 @@ public class HeldEntity : BaseEntity
 	{
 	}
 
-	public virtual float AntiHackLimbReach()
+	public float AntiHackLimbReach()
 	{
-		return 0f;
+		if (!extendsLimbReach)
+		{
+			return 0f;
+		}
+		return ConVar.AntiHack.limbreach;
 	}
 
 	public override void SwitchParent(BaseEntity ent)
@@ -26584,6 +27097,7 @@ public class HotAirBalloon : BaseCombatEntity, VehicleSpawner.IVehicleSpawnUser,
 	[Header("Storage")]
 	public GameObjectRef storageUnitPrefab;
 
+	[NonSerialized]
 	public EntityRef<StorageContainer> storageUnitInstance;
 
 	[Header("Damage")]
@@ -27117,8 +27631,8 @@ public class HotAirBalloon : BaseCombatEntity, VehicleSpawner.IVehicleSpawnUser,
 		}
 	}
 
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
 	public void EngineSwitch(RPCMessage msg)
 	{
 		if (Interface.CallHook("OnHotAirBalloonToggle", (object)this, (object)msg.player) != null)
@@ -27538,8 +28052,8 @@ public class HotAirBalloon : BaseCombatEntity, VehicleSpawner.IVehicleSpawnUser,
 		return result;
 	}
 
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
 	public void RPC_ReqEquipItem(RPCMessage msg)
 	{
 		BasePlayer player = msg.player;
@@ -28062,6 +28576,324 @@ public struct TrophyRoot
 		}
 		return flag;
 	}
+}
+
+
+using System;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using ConVar;
+using Facepunch;
+using Network;
+using Rust;
+using UnityEngine;
+using UnityEngine.Assertions;
+
+public class IceSculpture : BaseSculpture, IChildIOEntityProvider, IFlagNotify
+{
+	[Serializable]
+	public struct ColorSetting
+	{
+		public GameObject toggleObj;
+
+		public Phrase name;
+
+		public Phrase desc;
+
+		public Color color;
+
+		[ColorUsage(false, true)]
+		public Color materialColor;
+	}
+
+	[Header("IO")]
+	[SerializeField]
+	private GameObjectRef ioEntity;
+
+	[SerializeField]
+	private Transform ioEntityAnchor;
+
+	[SerializeField]
+	private ColorSetting[] colorSettings;
+
+	[SerializeField]
+	private Renderer[] lightRenderers;
+
+	[SerializeField]
+	private Material noLightMaterial;
+
+	[SerializeField]
+	private Material lightMaterial;
+
+	private int __sync_colorIndex;
+
+	[Sync(Autosave = true)]
+	private int colorIndex
+	{
+		[CompilerGenerated]
+		get
+		{
+			return __sync_colorIndex;
+		}
+		[CompilerGenerated]
+		set
+		{
+			if (!IsSyncVarEqual(__sync_colorIndex, value))
+			{
+				__sync_colorIndex = value;
+				byte nameID = __GetWeaverID("colorIndex");
+				QueueSyncVar(nameID);
+			}
+		}
+	}
+
+	GameObjectRef IChildIOEntityProvider.ChildIOEntityPrefab => ioEntity;
+
+	Transform IChildIOEntityProvider.ChildIOEntityAnchor => ioEntityAnchor;
+
+	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
+	{
+		TimeWarning val = TimeWarning.New("IceSculpture.OnRpcMessage", 0);
+		try
+		{
+			if (rpc == 2374043062u && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - SV_SetColorIndex"));
+				}
+				TimeWarning val2 = TimeWarning.New("SV_SetColorIndex", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.MaxDistance.Test(2374043062u, "SV_SetColorIndex", this, player, 3f))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage msg2 = rPCMessage;
+							SV_SetColorIndex(msg2);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex)
+					{
+						Debug.LogException(ex);
+						player.Kick("RPC Error in SV_SetColorIndex");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+		return base.OnRpcMessage(player, rpc, msg);
+	}
+
+	public override void ServerInit()
+	{
+		base.ServerInit();
+		if (!Application.isLoadingSave)
+		{
+			SpawnIOEntity();
+		}
+	}
+
+	private void SpawnIOEntity()
+	{
+		//IL_0032: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003d: Unknown result type (might be due to invalid IL or missing references)
+		if (ioEntity.isValid && !((Object)(object)ioEntityAnchor == (Object)null))
+		{
+			BaseEntity baseEntity = GameManager.server.CreateEntity(ioEntity.resourcePath, ioEntityAnchor.position, ioEntityAnchor.rotation);
+			baseEntity.SetParent(this, worldPositionStays: true);
+			baseEntity.Spawn();
+		}
+	}
+
+	public void OnFlagToggled(bool state)
+	{
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		flagsUpdateScope.Set(Flags.On, state);
+	}
+
+	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
+	public void SV_SetColorIndex(RPCMessage msg)
+	{
+		if (CanUpdateSculpture(msg.player))
+		{
+			int num = msg.read.Int32();
+			if (num >= 0 && num < colorSettings.Length)
+			{
+				colorIndex = num;
+			}
+		}
+	}
+
+	protected override bool WriteSyncVar(byte id, NetWrite writer)
+	{
+		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		if (id == 1)
+		{
+			if (Global.developer > 2)
+			{
+				NetworkableId iD = net.ID;
+				Debug.Log((object)("SyncVar Writing: colorIndex for " + ((object)(NetworkableId)(ref iD)/*cast due to .constrained prefix*/).ToString()));
+			}
+			SyncVarNetWrite(writer, __sync_colorIndex);
+			return true;
+		}
+		return base.WriteSyncVar(id, writer);
+	}
+
+	protected override bool OnSyncVar(byte id, NetRead reader, bool fromAutoSave = false)
+	{
+		if (id == 1)
+		{
+			try
+			{
+				_ = __sync_colorIndex;
+				int _sync_colorIndex = reader.Int32();
+				__sync_colorIndex = _sync_colorIndex;
+			}
+			catch (Exception ex)
+			{
+				Debug.LogException(ex);
+			}
+			return true;
+		}
+		return base.OnSyncVar(id, reader, fromAutoSave);
+	}
+
+	private byte __GetWeaverID(string propertyName)
+	{
+		if (propertyName == "colorIndex")
+		{
+			return 1;
+		}
+		return byte.MaxValue;
+	}
+
+	protected override void WriteAutoSaveSyncVars(NetWrite writer)
+	{
+		base.WriteAutoSaveSyncVars(writer);
+		WriteSyncVar(1, writer);
+	}
+
+	protected override void ReadAutoSaveSyncVars(NetRead reader)
+	{
+		base.ReadAutoSaveSyncVars(reader);
+		OnSyncVar(1, reader, fromAutoSave: true);
+	}
+
+	protected override bool AutoSaveSyncVars(SaveInfo save)
+	{
+		NetWrite val = ((BaseNetwork)Net.sv).StartWrite();
+		WriteAutoSaveSyncVars(val);
+		ValueTuple<byte[], int> buffer = val.GetBuffer();
+		byte[] item = buffer.Item1;
+		int item2 = buffer.Item2;
+		byte[] array = _autosaveBuffer;
+		if (array == null || array.Length < item2)
+		{
+			byte[] array2 = BaseEntity._autosaveBufferPool.Rent(item2);
+			while (array == null || array.Length < item2)
+			{
+				byte[] array3 = Interlocked.CompareExchange(ref _autosaveBuffer, array2, array);
+				if (array3 == array)
+				{
+					if (array3 != null)
+					{
+						BaseEntity._autosaveBufferPool.Return(array3);
+					}
+					array = array2;
+					break;
+				}
+				array = array3;
+			}
+			if (array != array2)
+			{
+				BaseEntity._autosaveBufferPool.Return(array2);
+			}
+		}
+		Buffer.BlockCopy(item, 0, array, 0, item2);
+		save.msg.baseEntity.syncVars = array;
+		Pool.Free<NetWrite>(ref val);
+		return true;
+	}
+
+	protected override bool AutoLoadSyncVars(LoadInfo load)
+	{
+		if (load.msg.baseEntity != null && load.msg.baseEntity.syncVars != null)
+		{
+			NetRead val = Pool.Get<NetRead>();
+			val.Init(load.msg.baseEntity.syncVars.AsSpan());
+			ReadAutoSaveSyncVars(val);
+			Pool.Free<NetRead>(ref val);
+		}
+		return true;
+	}
+
+	protected override void ResetSyncVars()
+	{
+		base.ResetSyncVars();
+		__sync_colorIndex = 0;
+	}
+
+	protected override bool ShouldInvalidateCache(byte id)
+	{
+		if (id == 1)
+		{
+			return true;
+		}
+		return base.ShouldInvalidateCache(id);
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+[Serializable]
+public struct ColorSetting
+{
+	public GameObject toggleObj;
+
+	public Phrase name;
+
+	public Phrase desc;
+
+	public Color color;
+
+	[ColorUsage(false, true)]
+	public Color materialColor;
 }
 
 
@@ -29449,10 +30281,10 @@ public class IndustrialConveyor : IndustrialEntity
 		}
 	}
 
-	[RPC_Server.MaxRepeatedElements(30)]
-	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server]
+	[RPC_Server.MaxDistance(3f)]
 	[RPC_Server.CallsPerSecond(1uL)]
+	[RPC_Server.MaxRepeatedElements(30)]
 	private void RPC_ChangeFilters(RPCMessage msg)
 	{
 		if ((Object)(object)msg.player == (Object)null || !msg.player.CanBuild())
@@ -29622,9 +30454,9 @@ public class IndustrialConveyor : IndustrialEntity
 		return inputIndex == 1;
 	}
 
+	[RPC_Server]
 	[RPC_Server.IsVisible(3f)]
 	[RPC_Server.CallsPerSecond(1uL)]
-	[RPC_Server]
 	private void Server_RequestUpToDateFilters(RPCMessage msg)
 	{
 		if (!IsOn())
@@ -29804,7 +30636,7 @@ using ProtoBuf;
 using UnityEngine;
 using UnityEngine.Assertions;
 
-public class IndustrialCrafter : IndustrialEntity, IItemContainerEntity, IIdealSlotEntity, ILootableEntity, IInventoryProvider, LootPanel.IHasLootPanel, IContainerSounds, IIndustrialStorage
+public class IndustrialCrafter : IndustrialEntity, IItemContainerEntity, IIdealSlotEntity, ILootableEntity, IInventoryProvider, IHasLootPanel, IContainerSounds, IIndustrialStorage
 {
 	public string LootPanelName = "generic";
 
@@ -29872,7 +30704,7 @@ public class IndustrialCrafter : IndustrialEntity, IItemContainerEntity, IIdealS
 
 	BaseEntity IIndustrialStorage.IndustrialEntity => this;
 
-	Phrase LootPanel.IHasLootPanel.LootPanelTitle => _lootPanelTitle;
+	Phrase IHasLootPanel.LootPanelTitle => _lootPanelTitle;
 
 	public SoundDefinition OpenSound => ContainerOpenSound;
 
@@ -30035,8 +30867,8 @@ public class IndustrialCrafter : IndustrialEntity, IItemContainerEntity, IIdealS
 	{
 	}
 
-	[RPC_Server.IsVisible(3f)]
 	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
 	private void RPC_OpenLoot(RPCMessage rpc)
 	{
 		if (_inventory != null)
@@ -30515,9 +31347,9 @@ public class IndustrialCrafter : IndustrialEntity, IItemContainerEntity, IIdealS
 		flagsUpdateScope.Set(Flags.Busy, b: false);
 	}
 
-	[RPC_Server.CallsPerSecond(2uL)]
 	[RPC_Server]
 	[RPC_Server.IsVisible(3f)]
+	[RPC_Server.CallsPerSecond(2uL)]
 	private void SvSwitch(RPCMessage msg)
 	{
 		SetSwitch(!IsOn());
@@ -30857,6 +31689,7 @@ public class IndustrialStorageAdaptor : IndustrialEntity, IIndustrialStorage
 		}
 	}
 
+	[NonSerialized]
 	public SortSettings currentSortSettings;
 
 	private static NameComparer nameComparer = new NameComparer();
@@ -31230,8 +32063,8 @@ public class IndustrialStorageAdaptor : IndustrialEntity, IIndustrialStorage
 	}
 
 	[RPC_Server]
-	[RPC_Server.MaxRepeatedElements(64)]
 	[RPC_Server.IsVisible(3f)]
+	[RPC_Server.MaxRepeatedElements(64)]
 	public void UpdatedStorageSettings(RPCMessage msg)
 	{
 		SortSettings val = msg.read.Proto<SortSettings>((SortSettings)null);
@@ -31881,26 +32714,26 @@ public class InstantCameraTool : HeldEntity
 	}
 
 	[RPC_Server]
-	[RPC_Server.CallsPerSecond(3uL)]
 	[RPC_Server.FromOwner]
+	[RPC_Server.CallsPerSecond(3uL)]
 	private void TakePhoto(RPCMessage msg)
 	{
 		//IL_00bf: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0199: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0173: Unknown result type (might be due to invalid IL or missing references)
-		//IL_017a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0180: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01dd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ed: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0228: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0238: Unknown result type (might be due to invalid IL or missing references)
-		//IL_023d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0246: Unknown result type (might be due to invalid IL or missing references)
-		//IL_024d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0252: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02a2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01a5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0174: Unknown result type (might be due to invalid IL or missing references)
+		//IL_017b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0181: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01de: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ee: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0229: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0239: Unknown result type (might be due to invalid IL or missing references)
+		//IL_023e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0247: Unknown result type (might be due to invalid IL or missing references)
+		//IL_024e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0253: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02a3: Unknown result type (might be due to invalid IL or missing references)
 		BasePlayer player = msg.player;
 		Item item = GetItem();
 		if ((Object)(object)player == (Object)null || item == null || item.condition <= 0f)
@@ -32135,6 +32968,8 @@ public class InstrumentTool : HeldEntity
 		return base.OnRpcMessage(player, rpc, msg);
 	}
 
+	[RPC_Server]
+	[RPC_Server.IsActiveItem]
 	[RPC_Server.InputValidation(new Type[]
 	{
 		typeof(int),
@@ -32142,8 +32977,6 @@ public class InstrumentTool : HeldEntity
 		typeof(int),
 		typeof(float)
 	})]
-	[RPC_Server.IsActiveItem]
-	[RPC_Server]
 	private void Server_PlayNote(RPCMessage msg)
 	{
 		int arg = msg.read.Int32();
@@ -32154,8 +32987,8 @@ public class InstrumentTool : HeldEntity
 		ClientRPC(RpcTarget.NetworkGroup("Client_PlayNote"), arg, arg2, arg3, arg4);
 	}
 
-	[RPC_Server.IsActiveItem]
 	[RPC_Server]
+	[RPC_Server.IsActiveItem]
 	private void Server_StopNote(RPCMessage msg)
 	{
 		int arg = msg.read.Int32();
@@ -32184,2384 +33017,6 @@ public class InstrumentTool : HeldEntity
 	{
 		return true;
 	}
-}
-
-
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using ConVar;
-using Development.Attributes;
-using Facepunch;
-using Network;
-using Oxide.Core;
-using ProtoBuf;
-using Rust;
-using UnityEngine;
-using UnityEngine.Assertions;
-
-public class IOEntity : DecayEntity
-{
-	public enum IOType
-	{
-		Electric,
-		Fluidic,
-		Kinetic,
-		Generic,
-		Industrial
-	}
-
-	public enum QueueType
-	{
-		ElectricLowPriority,
-		ElectricHighPriority,
-		Fluidic,
-		Kinetic,
-		Generic,
-		Industrial
-	}
-
-	[Serializable]
-	public class IORef
-	{
-		public EntityRef entityRef;
-
-		public IOEntity ioEnt;
-
-		public void Init()
-		{
-			if ((Object)(object)ioEnt != (Object)null && !entityRef.IsValid(serverside: true))
-			{
-				entityRef.Set(ioEnt);
-			}
-			if (entityRef.IsValid(serverside: true))
-			{
-				ioEnt = ((Component)entityRef.Get(serverside: true)).GetComponent<IOEntity>();
-			}
-		}
-
-		public void InitClient()
-		{
-			if (entityRef.IsValid(serverside: false) && (Object)(object)ioEnt == (Object)null)
-			{
-				ioEnt = ((Component)entityRef.Get(serverside: false)).GetComponent<IOEntity>();
-			}
-		}
-
-		public IOEntity Get(bool isServer = true)
-		{
-			if ((Object)(object)ioEnt == (Object)null && entityRef.IsValid(isServer))
-			{
-				ioEnt = entityRef.Get(isServer) as IOEntity;
-			}
-			return ioEnt;
-		}
-
-		public bool TryGet(out IOEntity ioEntity, bool isServer = true)
-		{
-			ioEntity = Get(isServer);
-			return (Object)(object)ioEntity != (Object)null;
-		}
-
-		public void Clear()
-		{
-			IOEntity iOEntity = ioEnt;
-			ioEnt = null;
-			entityRef.Set(null);
-			Interface.CallHook("OnIORefCleared", (object)this, (object)iOEntity);
-		}
-
-		public void Set(IOEntity newIOEnt)
-		{
-			entityRef.Set(newIOEnt);
-		}
-	}
-
-	[Serializable]
-	public class IOSlot
-	{
-		public string niceName;
-
-		public IOType type;
-
-		public IORef connectedTo;
-
-		public int connectedToSlot;
-
-		public IOHandlePriority importance;
-
-		public float ArrowOffset;
-
-		public Vector3[] linePoints;
-
-		public LineAnchor[] lineAnchors;
-
-		public float[] slackLevels;
-
-		public Vector3 worldSpaceLineEndRotation;
-
-		[HideInInspector]
-		public Vector3 originPosition;
-
-		[HideInInspector]
-		public Vector3 originRotation;
-
-		public ClientIOLine line;
-
-		public Vector3 handlePosition;
-
-		public Vector3 handleDirection;
-
-		public bool rootConnectionsOnly;
-
-		public bool mainPowerSlot;
-
-		public WireTool.WireColour wireColour;
-
-		public float lineThickness;
-
-		public void Clear()
-		{
-			if (connectedTo == null)
-			{
-				connectedTo = new IORef();
-			}
-			else
-			{
-				connectedTo.Clear();
-			}
-			connectedToSlot = 0;
-			linePoints = null;
-			lineAnchors = null;
-		}
-
-		public void Preserve(ref SlotPreserveInfo preserve)
-		{
-			//IL_0044: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0050: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0055: Unknown result type (might be due to invalid IL or missing references)
-			//IL_005c: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0061: Unknown result type (might be due to invalid IL or missing references)
-			preserve.connectedTo = connectedTo.Get();
-			preserve.connectedToSlot = connectedToSlot;
-			preserve.linePoints = linePoints;
-			preserve.slackLevels = slackLevels;
-			preserve.lineAnchors = lineAnchors;
-			preserve.worldSpaceLineEndRotation = worldSpaceLineEndRotation;
-			preserve.originPosition = originPosition;
-			preserve.originRotation = originRotation;
-			preserve.wireColour = wireColour;
-		}
-
-		public void Restore(ref SlotPreserveInfo preserve)
-		{
-			//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0048: Unknown result type (might be due to invalid IL or missing references)
-			//IL_004f: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0054: Unknown result type (might be due to invalid IL or missing references)
-			//IL_005b: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0060: Unknown result type (might be due to invalid IL or missing references)
-			connectedTo.Set(preserve.connectedTo);
-			connectedToSlot = preserve.connectedToSlot;
-			linePoints = preserve.linePoints;
-			slackLevels = preserve.slackLevels;
-			lineAnchors = preserve.lineAnchors;
-			worldSpaceLineEndRotation = preserve.worldSpaceLineEndRotation;
-			originPosition = preserve.originPosition;
-			originRotation = preserve.originRotation;
-			wireColour = preserve.wireColour;
-		}
-
-		public bool IsConnected()
-		{
-			return (Object)(object)connectedTo.Get() != (Object)null;
-		}
-	}
-
-	private struct FrameTiming
-	{
-		public string PrefabName;
-
-		public double Time;
-	}
-
-	public struct LineAnchor
-	{
-		public EntityRef<Door> entityRef;
-
-		public string boneName;
-
-		public int index;
-
-		public Vector3 position;
-
-		public LineAnchor(WireLineAnchorInfo info)
-		{
-			//IL_0002: Unknown result type (might be due to invalid IL or missing references)
-			//IL_002c: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0031: Unknown result type (might be due to invalid IL or missing references)
-			entityRef = new EntityRef<Door>(info.parentID);
-			boneName = info.boneName;
-			index = (int)info.index;
-			position = info.position;
-		}
-
-		public WireLineAnchorInfo ToInfo()
-		{
-			//IL_0017: Unknown result type (might be due to invalid IL or missing references)
-			//IL_001c: Unknown result type (might be due to invalid IL or missing references)
-			//IL_003c: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-			WireLineAnchorInfo obj = Pool.Get<WireLineAnchorInfo>();
-			obj.parentID = entityRef.Get(serverside: true).net.ID;
-			obj.boneName = boneName;
-			obj.index = index;
-			obj.position = position;
-			return obj;
-		}
-	}
-
-	public struct ContainerInputOutput : IEquatable<ContainerInputOutput>
-	{
-		public IIndustrialStorage Storage;
-
-		public int SlotIndex;
-
-		public int MaxStackSize;
-
-		public int ParentStorage;
-
-		public int IndustrialSiblingCount;
-
-		public bool Equals(ContainerInputOutput other)
-		{
-			if (object.Equals(Storage, other.Storage) && SlotIndex == other.SlotIndex && MaxStackSize == other.MaxStackSize && ParentStorage == other.ParentStorage)
-			{
-				return IndustrialSiblingCount == other.IndustrialSiblingCount;
-			}
-			return false;
-		}
-
-		public override bool Equals(object obj)
-		{
-			if (obj is ContainerInputOutput other)
-			{
-				return Equals(other);
-			}
-			return false;
-		}
-
-		public override int GetHashCode()
-		{
-			return HashCode.Combine(Storage, SlotIndex, MaxStackSize, ParentStorage, IndustrialSiblingCount);
-		}
-	}
-
-	public struct IOEntityPreserveInfo
-	{
-		public SlotPreserveInfo[] outputInfos;
-
-		public SlotPreserveInfo[] inputInfos;
-
-		public List<ConnectionPreserveInfo> connectionInfos;
-	}
-
-	public struct SlotPreserveInfo
-	{
-		public IOEntity connectedTo;
-
-		public int connectedToSlot;
-
-		public Vector3[] linePoints;
-
-		public float[] slackLevels;
-
-		public LineAnchor[] lineAnchors;
-
-		public Vector3 worldSpaceLineEndRotation;
-
-		public Vector3 originPosition;
-
-		public Vector3 originRotation;
-
-		public WireTool.WireColour wireColour;
-	}
-
-	public struct ConnectionPreserveInfo
-	{
-		public SlotPreserveInfo slotInfo;
-
-		public IOEntity connectedEntity;
-
-		public int index;
-
-		public bool isOutput;
-	}
-
-	[Header("IOEntity")]
-	public Transform debugOrigin;
-
-	[ItemSelector]
-	public ItemDefinition sourceItem;
-
-	[NonSerialized]
-	public int lastResetIndex;
-
-	[ReplicatedVar(Default = "True", Help = "Allows the deployment and usage of IO entities on player boats and tugboats.")]
-	public static bool allow_on_boats;
-
-	[ServerVar]
-	[Help("How many milliseconds to budget for processing high priority electric io entities per server frame (monuments)")]
-	public static float frameBudgetElectricHighPriorityMs = 1f;
-
-	[Help("How many milliseconds to budget for processing low priority io entities per server frame (player placed)")]
-	[ServerVar]
-	public static float frameBudgetElectricLowPriorityMs = 0.5f;
-
-	[ServerVar]
-	[Help("How many milliseconds to budget for processing fluid io entities per server frame")]
-	public static float frameBudgetFluidMs = 0.25f;
-
-	[ServerVar]
-	[Help("How many milliseconds to budget for processing kinetic io entities per server frame (monuments)")]
-	public static float frameBudgetKineticMs = 1f;
-
-	[ServerVar]
-	[Help("How many milliseconds to budget for processing generic io entities per server frame (unused for now)")]
-	public static float frameBudgetGenericMs = 1f;
-
-	[Help("How many milliseconds to budget for processing industrial entities per server frame")]
-	[ServerVar]
-	public static float frameBudgetIndustrialMs = 0.25f;
-
-	[ServerVar(Help = "(Generated) Minimum interval in seconds between IO entity logic updates; controls how quickly electrical signals propagate through the network")]
-	public static float responsetime = 0.1f;
-
-	[ServerVar(Help = "(Generated) Number of IO update passes allowed to back-track and re-process changed entities each tick; higher values improve signal propagation speed")]
-	public static int backtracking = 8;
-
-	[ServerVar(Help = "Print out what is taking so long in the IO frame budget")]
-	public static bool debugBudget = false;
-
-	[ServerVar(Help = "Ignore frames with a lower ms than this while debugBudget is active")]
-	public static float debugBudgetThreshold = 2f;
-
-	private static bool _infinitePower = false;
-
-	public const Flags Flag_ShortCircuit = Flags.Reserved7;
-
-	public const Flags Flag_HasPower = Flags.Reserved8;
-
-	public IOSlot[] inputs;
-
-	public IOSlot[] outputs;
-
-	public IOType ioType;
-
-	public static Dictionary<QueueType, Queue<IOEntity>> _processQueues = new Dictionary<QueueType, Queue<IOEntity>>
-	{
-		{
-			QueueType.ElectricHighPriority,
-			new Queue<IOEntity>()
-		},
-		{
-			QueueType.ElectricLowPriority,
-			new Queue<IOEntity>()
-		},
-		{
-			QueueType.Fluidic,
-			new Queue<IOEntity>()
-		},
-		{
-			QueueType.Kinetic,
-			new Queue<IOEntity>()
-		},
-		{
-			QueueType.Generic,
-			new Queue<IOEntity>()
-		},
-		{
-			QueueType.Industrial,
-			new Queue<IOEntity>()
-		}
-	};
-
-	public static Dictionary<QueueType, string> _processQueueProfilerString = new Dictionary<QueueType, string>
-	{
-		{
-			QueueType.ElectricHighPriority,
-			"HighPriorityElectric"
-		},
-		{
-			QueueType.ElectricLowPriority,
-			"LowPriorityElectric"
-		},
-		{
-			QueueType.Fluidic,
-			"Fluid"
-		},
-		{
-			QueueType.Kinetic,
-			"Kinetic"
-		},
-		{
-			QueueType.Generic,
-			"Generic"
-		},
-		{
-			QueueType.Industrial,
-			"Industrial"
-		}
-	};
-
-	private static List<FrameTiming> timings = new List<FrameTiming>();
-
-	public int cachedOutputsUsed;
-
-	public int lastPassthroughEnergy = -1;
-
-	public int lastEnergy;
-
-	public int currentEnergy;
-
-	private int changedCount;
-
-	private float lastChangeTime;
-
-	public float lastUpdateTime;
-
-	public int lastUpdateBlockedFrame;
-
-	public bool ensureOutputsUpdated;
-
-	public const int MaxContainerSourceCount = 32;
-
-	[SerializeField]
-	private List<Collider> spawnedColliders = new List<Collider>();
-
-	private readonly List<Vector4> spawnedColliderLinePoints = new List<Vector4>();
-
-	public virtual bool IsGravitySource => false;
-
-	[ReplicatedVar(Help = "All player placed electrical entities will receive full power without needing to be plugged into anything")]
-	public static bool infiniteIoPower
-	{
-		get
-		{
-			return _infinitePower;
-		}
-		set
-		{
-			//IL_0014: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0019: Unknown result type (might be due to invalid IL or missing references)
-			if (_infinitePower == value)
-			{
-				return;
-			}
-			_infinitePower = value;
-			Enumerator<BaseNetworkable> enumerator = BaseNetworkable.serverEntities.GetEnumerator();
-			try
-			{
-				while (enumerator.MoveNext())
-				{
-					if (!(enumerator.Current is IOEntity iOEntity) || (iOEntity.GetQueueType() != 0 && iOEntity.GetQueueType() != QueueType.Industrial))
-					{
-						continue;
-					}
-					if (infiniteIoPower)
-					{
-						iOEntity.ApplyInfinitePower();
-						continue;
-					}
-					iOEntity.MarkDirtyForceUpdateOutputs();
-					bool flag = false;
-					IOSlot[] array = iOEntity.inputs;
-					for (int i = 0; i < array.Length; i++)
-					{
-						if ((Object)(object)array[i].connectedTo.Get() != (Object)null)
-						{
-							flag = true;
-							break;
-						}
-					}
-					if (!flag)
-					{
-						for (int j = 0; j < iOEntity.inputs.Length; j++)
-						{
-							iOEntity.UpdateFromInput(0, j);
-						}
-					}
-				}
-			}
-			finally
-			{
-				((IDisposable)enumerator/*cast due to .constrained prefix*/).Dispose();
-			}
-		}
-	}
-
-	protected virtual bool PreventDuplicatesInQueue => false;
-
-	private bool HasBlockedUpdatedOutputsThisFrame => Time.frameCount == lastUpdateBlockedFrame;
-
-	public virtual bool BlockFluidDraining => false;
-
-	protected virtual float LiquidPassthroughGravityThreshold => 1f;
-
-	protected virtual bool DisregardGravityRestrictionsOnLiquid => false;
-
-	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
-	{
-		TimeWarning val = TimeWarning.New("IOEntity.OnRpcMessage", 0);
-		try
-		{
-			if (rpc == 4161541566u && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - Server_RequestData"));
-				}
-				TimeWarning val2 = TimeWarning.New("Server_RequestData", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Conditions", 0);
-					try
-					{
-						if (!RPC_Server.CallsPerSecond.Test(4161541566u, "Server_RequestData", this, player, 10uL))
-						{
-							return true;
-						}
-						if (!RPC_Server.IsVisible.Test(4161541566u, "Server_RequestData", this, player, 6f))
-						{
-							return true;
-						}
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-					try
-					{
-						val3 = TimeWarning.New("Call", 0);
-						try
-						{
-							RPCMessage rPCMessage = default(RPCMessage);
-							rPCMessage.connection = msg.connection;
-							rPCMessage.player = player;
-							rPCMessage.read = msg.read;
-							RPCMessage msg2 = rPCMessage;
-							Server_RequestData(msg2);
-						}
-						finally
-						{
-							((IDisposable)val3)?.Dispose();
-						}
-					}
-					catch (Exception ex)
-					{
-						Debug.LogException(ex);
-						player.Kick("RPC Error in Server_RequestData");
-					}
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-		return base.OnRpcMessage(player, rpc, msg);
-	}
-
-	public override void ResetState()
-	{
-		base.ResetState();
-		if (base.isServer)
-		{
-			lastResetIndex = 0;
-			cachedOutputsUsed = 0;
-			lastPassthroughEnergy = 0;
-			lastEnergy = 0;
-			currentEnergy = 0;
-			lastUpdateTime = 0f;
-			ensureOutputsUpdated = false;
-		}
-		ClearIndustrialPreventBuilding();
-	}
-
-	public virtual Phrase GetDisplayName()
-	{
-		if (!((Object)(object)sourceItem != (Object)null))
-		{
-			return Phrase.op_Implicit(base.ShortPrefabName);
-		}
-		return sourceItem.displayName;
-	}
-
-	public virtual bool ShowDisplayName()
-	{
-		return true;
-	}
-
-	public virtual bool IsRootEntity()
-	{
-		return false;
-	}
-
-	public IOEntity FindGravitySource(ref Vector3 worldHandlePosition, int depth, bool ignoreSelf)
-	{
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00cb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d5: Unknown result type (might be due to invalid IL or missing references)
-		if (depth <= 0)
-		{
-			return null;
-		}
-		if (!ignoreSelf && IsGravitySource)
-		{
-			worldHandlePosition = ((Component)this).transform.TransformPoint(outputs[0].handlePosition);
-			return this;
-		}
-		IOSlot[] array = inputs;
-		foreach (IOSlot iOSlot in array)
-		{
-			if (iOSlot.type != IOType.Fluidic)
-			{
-				continue;
-			}
-			IOEntity iOEntity = iOSlot.connectedTo.Get(base.isServer);
-			if ((Object)(object)iOEntity != (Object)null && iOEntity.outputs[iOSlot.connectedToSlot].type == IOType.Fluidic)
-			{
-				if (iOEntity.IsGravitySource)
-				{
-					worldHandlePosition = ((Component)iOEntity).transform.TransformPoint(iOEntity.outputs[0].handlePosition);
-					return iOEntity;
-				}
-				iOEntity = iOEntity.FindGravitySource(ref worldHandlePosition, depth - 1, ignoreSelf: false);
-				if ((Object)(object)iOEntity != (Object)null)
-				{
-					worldHandlePosition = ((Component)iOEntity).transform.TransformPoint(iOEntity.outputs[0].handlePosition);
-					return iOEntity;
-				}
-			}
-		}
-		return null;
-	}
-
-	public virtual void SetFuelType(ItemDefinition def, IOEntity source)
-	{
-	}
-
-	public virtual bool WantsPower(int inputIndex)
-	{
-		return true;
-	}
-
-	public virtual bool AllowWireConnections()
-	{
-		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-		if (!allow_on_boats)
-		{
-			if ((Object)(object)((Component)this).GetComponentInParent<BaseVehicle>() != (Object)null)
-			{
-				return false;
-			}
-			if ((Object)(object)BoatBuildingStation.GetStationOverlappingPosition(((Component)this).transform.position, base.isServer, 1.5f) != (Object)null)
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
-	public virtual bool CanSkipWireToolBuildAuthorisation()
-	{
-		return false;
-	}
-
-	public virtual bool CanBreakConnection(BasePlayer player, int slotIndex, bool isInput)
-	{
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
-		return player.CanBuild(((Component)this).transform.position, ((Component)this).transform.rotation, bounds);
-	}
-
-	public IOEntity GetConnectedTo(int slotIndex, bool isInput)
-	{
-		IOSlot[] array = (isInput ? inputs : outputs);
-		if (array == null || slotIndex < 0 || slotIndex >= array.Length)
-		{
-			return null;
-		}
-		IOSlot iOSlot = array[slotIndex];
-		if (iOSlot?.connectedTo == null)
-		{
-			return null;
-		}
-		return iOSlot.connectedTo.Get(base.isServer);
-	}
-
-	public bool TryGetConnectedTo(int slotIndex, bool isInput, out IOEntity connectedTo)
-	{
-		connectedTo = GetConnectedTo(slotIndex, isInput);
-		return (Object)(object)connectedTo != (Object)null;
-	}
-
-	public virtual float GetMinWireSlack(bool isInput, int slotIndex)
-	{
-		return 0f;
-	}
-
-	public virtual float GetMaxWireSlack(bool isInput, int slotIndex)
-	{
-		return 2f;
-	}
-
-	public virtual bool WantsPassthroughPower()
-	{
-		return true;
-	}
-
-	public virtual int ConsumptionAmount()
-	{
-		return 1;
-	}
-
-	public virtual bool ShouldDrainBattery(IOEntity battery)
-	{
-		return ioType == battery.ioType;
-	}
-
-	public virtual bool ShouldBlockCircuit(IOEntity battery)
-	{
-		return false;
-	}
-
-	public virtual int MaximalPowerOutput()
-	{
-		return 0;
-	}
-
-	public virtual bool AllowDrainFrom(int outputSlot)
-	{
-		return true;
-	}
-
-	public QueueType GetQueueType()
-	{
-		switch (ioType)
-		{
-		case IOType.Electric:
-			if ((Object)(object)sourceItem == (Object)null)
-			{
-				return QueueType.ElectricHighPriority;
-			}
-			return QueueType.ElectricLowPriority;
-		case IOType.Fluidic:
-			return QueueType.Fluidic;
-		case IOType.Kinetic:
-			return QueueType.Kinetic;
-		case IOType.Generic:
-			return QueueType.Generic;
-		case IOType.Industrial:
-			return QueueType.Industrial;
-		default:
-			return QueueType.ElectricLowPriority;
-		}
-	}
-
-	public static float GetFrameBudgetForQueue(QueueType type)
-	{
-		return type switch
-		{
-			QueueType.ElectricLowPriority => frameBudgetElectricLowPriorityMs, 
-			QueueType.ElectricHighPriority => frameBudgetElectricHighPriorityMs, 
-			QueueType.Fluidic => frameBudgetFluidMs, 
-			QueueType.Kinetic => frameBudgetKineticMs, 
-			QueueType.Generic => frameBudgetGenericMs, 
-			QueueType.Industrial => frameBudgetIndustrialMs, 
-			_ => frameBudgetElectricLowPriorityMs, 
-		};
-	}
-
-	public virtual bool IsPowered()
-	{
-		return HasFlag(Flags.Reserved8);
-	}
-
-	public bool IsConnectedToAnySlot(IOEntity entity, int slot, int depth, bool defaultReturn = false)
-	{
-		if (depth > 0 && slot < inputs.Length)
-		{
-			IOEntity iOEntity = inputs[slot].connectedTo.Get();
-			if ((Object)(object)iOEntity != (Object)null)
-			{
-				if ((Object)(object)iOEntity == (Object)(object)entity)
-				{
-					return true;
-				}
-				if (ConsiderConnectedTo(entity))
-				{
-					return true;
-				}
-				if (iOEntity.IsConnectedTo(entity, depth - 1, defaultReturn))
-				{
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
-	public bool IsConnectedTo(IOEntity entity, int slot, int depth, bool defaultReturn = false)
-	{
-		if (depth > 0 && slot < inputs.Length)
-		{
-			IOSlot iOSlot = inputs[slot];
-			if (iOSlot.mainPowerSlot)
-			{
-				IOEntity iOEntity = iOSlot.connectedTo.Get();
-				if ((Object)(object)iOEntity != (Object)null)
-				{
-					if ((Object)(object)iOEntity == (Object)(object)entity)
-					{
-						return true;
-					}
-					if (ConsiderConnectedTo(entity))
-					{
-						return true;
-					}
-					if (iOEntity.IsConnectedTo(entity, depth - 1, defaultReturn))
-					{
-						return true;
-					}
-				}
-			}
-		}
-		return false;
-	}
-
-	public bool IsConnectedTo(IOEntity entity, int depth, bool defaultReturn = false)
-	{
-		if (depth > 0)
-		{
-			for (int i = 0; i < inputs.Length; i++)
-			{
-				IOSlot iOSlot = inputs[i];
-				if (!iOSlot.mainPowerSlot)
-				{
-					continue;
-				}
-				IOEntity iOEntity = iOSlot.connectedTo.Get();
-				if ((Object)(object)iOEntity != (Object)null)
-				{
-					if ((Object)(object)iOEntity == (Object)(object)entity)
-					{
-						return true;
-					}
-					if (ConsiderConnectedTo(entity))
-					{
-						return true;
-					}
-					if (iOEntity.IsConnectedTo(entity, depth - 1, defaultReturn))
-					{
-						return true;
-					}
-				}
-			}
-			return false;
-		}
-		return defaultReturn;
-	}
-
-	protected virtual bool ConsiderConnectedTo(IOEntity entity)
-	{
-		return false;
-	}
-
-	public bool OutputsConnectedTo(IOEntity entity, int depth, bool defaultReturn = false, int outputSlot = -1)
-	{
-		if (depth <= 0)
-		{
-			return defaultReturn;
-		}
-		int num = ((outputSlot >= 0) ? outputSlot : 0);
-		int num2 = ((outputSlot >= 0) ? (outputSlot + 1) : outputs.Length);
-		for (int i = num; i < num2; i++)
-		{
-			IOEntity iOEntity = outputs[i].connectedTo.Get();
-			if ((Object)(object)iOEntity != (Object)null)
-			{
-				if ((Object)(object)iOEntity == (Object)(object)entity)
-				{
-					return true;
-				}
-				if (ConsiderConnectedTo(entity))
-				{
-					return true;
-				}
-				if (iOEntity.OutputsConnectedTo(entity, depth - 1, defaultReturn))
-				{
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
-	[RPC_Server.CallsPerSecond(10uL)]
-	[RPC_Server.IsVisible(6f)]
-	[RPC_Server]
-	private void Server_RequestData(RPCMessage msg)
-	{
-		BasePlayer player = msg.player;
-		int slot = msg.read.Int32();
-		bool input = msg.read.Int32() == 1;
-		SendAdditionalData(player, slot, input);
-	}
-
-	public virtual void SendAdditionalData(BasePlayer player, int slot, bool input)
-	{
-		int passthroughAmountForAnySlot = GetPassthroughAmountForAnySlot(slot, input);
-		ClientRPC(RpcTarget.Player("Client_ReceiveAdditionalData", player), currentEnergy, passthroughAmountForAnySlot, 0f, 0f);
-	}
-
-	protected int GetPassthroughAmountForAnySlot(int slot, bool isInputSlot)
-	{
-		int result = 0;
-		if (isInputSlot)
-		{
-			if (slot >= 0 && slot < inputs.Length)
-			{
-				IOSlot iOSlot = inputs[slot];
-				IOEntity iOEntity = iOSlot.connectedTo.Get();
-				if ((Object)(object)iOEntity != (Object)null && iOSlot.connectedToSlot >= 0 && iOSlot.connectedToSlot < iOEntity.outputs.Length)
-				{
-					result = iOEntity.GetPassthroughAmount(inputs[slot].connectedToSlot);
-				}
-			}
-		}
-		else if (slot >= 0 && slot < outputs.Length)
-		{
-			result = GetPassthroughAmount(slot);
-		}
-		return result;
-	}
-
-	public static void ProcessQueue()
-	{
-		if (debugBudget)
-		{
-			timings.Clear();
-		}
-		double realtimeSinceStartupAsDouble = Time.realtimeSinceStartupAsDouble;
-		foreach (KeyValuePair<QueueType, Queue<IOEntity>> processQueue in _processQueues)
-		{
-			double num = Time.realtimeSinceStartup;
-			double num2 = GetFrameBudgetForQueue(processQueue.Key) / 1000f;
-			while (processQueue.Value.Count > 0 && Time.realtimeSinceStartupAsDouble < num + num2 && !processQueue.Value.Peek().HasBlockedUpdatedOutputsThisFrame)
-			{
-				double realtimeSinceStartupAsDouble2 = Time.realtimeSinceStartupAsDouble;
-				IOEntity iOEntity = processQueue.Value.Dequeue();
-				if (iOEntity.IsValid())
-				{
-					iOEntity.UpdateOutputs();
-				}
-				if (debugBudget)
-				{
-					timings.Add(new FrameTiming
-					{
-						PrefabName = iOEntity.ShortPrefabName,
-						Time = (Time.realtimeSinceStartupAsDouble - realtimeSinceStartupAsDouble2) * 1000.0
-					});
-				}
-			}
-		}
-		if (!debugBudget)
-		{
-			return;
-		}
-		double num3 = Time.realtimeSinceStartupAsDouble - realtimeSinceStartupAsDouble;
-		double num4 = (double)debugBudgetThreshold / 1000.0;
-		if (!(num3 > num4))
-		{
-			return;
-		}
-		TextTable val = Pool.Get<TextTable>();
-		try
-		{
-			val.AddColumns(new string[2] { "Prefab Name", "Time (in ms)" });
-			foreach (FrameTiming timing in timings)
-			{
-				string[] obj = new string[2] { timing.PrefabName, null };
-				double time = timing.Time;
-				obj[1] = time.ToString();
-				val.AddRow(obj);
-			}
-			val.AddRow(new string[2]
-			{
-				"Total time",
-				(num3 * 1000.0).ToString()
-			});
-			Debug.Log((object)((object)val).ToString());
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-
-	[ServerVar(ServerAdmin = true, Help = "(Generated) Prints the current state of all IO entity processing queues showing queue type and pending entity counts; admin-only")]
-	public static void DebugQueue(Arg arg)
-	{
-		//IL_014c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_020a: Unknown result type (might be due to invalid IL or missing references)
-		StringBuilder stringBuilder = new StringBuilder();
-		foreach (KeyValuePair<QueueType, Queue<IOEntity>> processQueue in _processQueues)
-		{
-			QueueType key = processQueue.Key;
-			Queue<IOEntity> value = processQueue.Value;
-			stringBuilder.AppendLine($"{key} queue size: {value.Count}");
-			if (value.Count == 0)
-			{
-				continue;
-			}
-			var list = (from e in value
-				where e.IsValid()
-				group e by e.PrefabName into g
-				select new
-				{
-					PrefabName = g.Key,
-					Count = g.Count(),
-					Entities = g.ToList()
-				} into g
-				orderby g.Count descending
-				select g).Take(10).ToList();
-			stringBuilder.AppendLine("-----Top queue occupants-----");
-			foreach (var item in list)
-			{
-				IOEntity iOEntity = item.Entities.First();
-				stringBuilder.AppendLine($"[{item.Count} times] {iOEntity.PrefabName} @ {((Component)iOEntity).transform.position}");
-			}
-			if (list.Count > 0)
-			{
-				IOEntity iOEntity2 = list.First().Entities.First();
-				stringBuilder.AppendLine("-----Showing top entity-----");
-				stringBuilder.AppendLine($"Entity type: {iOEntity2.ioType}");
-				stringBuilder.AppendLine("Entity prefab: " + iOEntity2.PrefabName);
-				stringBuilder.AppendLine($"Entity net id: {iOEntity2.net.ID}");
-				stringBuilder.AppendLine($"Entity position: teleportpos {((Component)iOEntity2).transform.position}");
-			}
-		}
-		arg.ReplyWith(stringBuilder.ToString());
-	}
-
-	public virtual void ResetIOState()
-	{
-	}
-
-	public virtual void Init()
-	{
-		for (int i = 0; i < outputs.Length; i++)
-		{
-			IOSlot iOSlot = outputs[i];
-			iOSlot.connectedTo.Init();
-			if ((Object)(object)iOSlot.connectedTo.Get() != (Object)null)
-			{
-				int connectedToSlot = iOSlot.connectedToSlot;
-				if (connectedToSlot < 0 || connectedToSlot >= iOSlot.connectedTo.Get().inputs.Length)
-				{
-					Debug.LogError((object)("Slot IOR Error: " + ((Object)this).name + " setting up inputs for " + ((Object)iOSlot.connectedTo.Get()).name + " slot : " + iOSlot.connectedToSlot));
-				}
-				else
-				{
-					iOSlot.connectedTo.Get().inputs[iOSlot.connectedToSlot].connectedTo.Set(this);
-					iOSlot.connectedTo.Get().inputs[iOSlot.connectedToSlot].connectedToSlot = i;
-					iOSlot.connectedTo.Get().inputs[iOSlot.connectedToSlot].connectedTo.Init();
-				}
-			}
-		}
-		UpdateUsedOutputs();
-		if (IsRootEntity())
-		{
-			((FacepunchBehaviour)this).Invoke((Action)MarkDirtyForceUpdateOutputs, Random.Range(1f, 1f));
-		}
-		ApplyInfinitePower();
-	}
-
-	private void ApplyInfinitePower()
-	{
-		if (!infiniteIoPower || (GetQueueType() != 0 && GetQueueType() != QueueType.Industrial))
-		{
-			return;
-		}
-		for (int i = 0; i < inputs.Length; i++)
-		{
-			if (inputs[i].mainPowerSlot)
-			{
-				UpdateFromInput(999, i);
-			}
-		}
-	}
-
-	internal override void DoServerDestroy()
-	{
-		if (base.isServer)
-		{
-			Shutdown();
-		}
-		base.DoServerDestroy();
-	}
-
-	public void ClearConnections()
-	{
-		List<IOEntity> list = Pool.Get<List<IOEntity>>();
-		List<IOEntity> list2 = Pool.Get<List<IOEntity>>();
-		IOSlot[] array = inputs;
-		foreach (IOSlot iOSlot in array)
-		{
-			IOEntity iOEntity = null;
-			if ((Object)(object)iOSlot.connectedTo.Get() != (Object)null)
-			{
-				iOEntity = iOSlot.connectedTo.Get();
-				if (iOSlot.type == IOType.Industrial)
-				{
-					list2.Add(iOEntity);
-				}
-				IOSlot[] array2 = iOSlot.connectedTo.Get().outputs;
-				foreach (IOSlot iOSlot2 in array2)
-				{
-					if ((Object)(object)iOSlot2.connectedTo.Get() != (Object)null && iOSlot2.connectedTo.Get().EqualNetID((BaseNetworkable)this))
-					{
-						iOSlot2.Clear();
-					}
-				}
-			}
-			iOSlot.Clear();
-			if (Object.op_Implicit((Object)(object)iOEntity))
-			{
-				iOEntity.SendNetworkUpdate();
-			}
-		}
-		array = outputs;
-		foreach (IOSlot iOSlot3 in array)
-		{
-			if ((Object)(object)iOSlot3.connectedTo.Get() != (Object)null)
-			{
-				list.Add(iOSlot3.connectedTo.Get());
-				if (iOSlot3.type == IOType.Industrial)
-				{
-					list2.Add(list[list.Count - 1]);
-				}
-				IOSlot[] array2 = iOSlot3.connectedTo.Get().inputs;
-				foreach (IOSlot iOSlot4 in array2)
-				{
-					if ((Object)(object)iOSlot4.connectedTo.Get() != (Object)null && iOSlot4.connectedTo.Get().EqualNetID((BaseNetworkable)this))
-					{
-						iOSlot4.Clear();
-					}
-				}
-			}
-			if (Object.op_Implicit((Object)(object)iOSlot3.connectedTo.Get()))
-			{
-				iOSlot3.connectedTo.Get().UpdateFromInput(0, iOSlot3.connectedToSlot);
-			}
-			iOSlot3.Clear();
-		}
-		SendNetworkUpdate();
-		foreach (IOEntity item in list)
-		{
-			if ((Object)(object)item != (Object)null)
-			{
-				item.MarkDirty();
-				item.SendNetworkUpdate();
-			}
-		}
-		for (int k = 0; k < inputs.Length; k++)
-		{
-			UpdateFromInput(0, k);
-		}
-		foreach (IOEntity item2 in list2)
-		{
-			if ((Object)(object)item2 != (Object)null)
-			{
-				item2.NotifyIndustrialNetworkChanged();
-			}
-			item2.RefreshIndustrialPreventBuilding();
-		}
-		Pool.FreeUnmanaged<IOEntity>(ref list);
-		Pool.FreeUnmanaged<IOEntity>(ref list2);
-		RefreshIndustrialPreventBuilding();
-	}
-
-	public void Shutdown()
-	{
-		SendChangedToRoot(forceUpdate: true);
-		ClearConnections();
-	}
-
-	public void MarkDirtyForceUpdateOutputs()
-	{
-		ensureOutputsUpdated = true;
-		MarkDirty();
-	}
-
-	public void UpdateUsedOutputs()
-	{
-		cachedOutputsUsed = 0;
-		IOSlot[] array = outputs;
-		for (int i = 0; i < array.Length; i++)
-		{
-			IOEntity iOEntity = array[i].connectedTo.Get();
-			if ((Object)(object)iOEntity != (Object)null && !iOEntity.IsDestroyed)
-			{
-				cachedOutputsUsed++;
-			}
-		}
-	}
-
-	public virtual void MarkDirty()
-	{
-		if (!base.isClient)
-		{
-			UpdateUsedOutputs();
-			TouchIOState();
-		}
-	}
-
-	public virtual int DesiredPower(int inputIndex = 0)
-	{
-		if (!inputs[inputIndex].mainPowerSlot)
-		{
-			return 0;
-		}
-		int num = ConsumptionAmount();
-		if (IsFlickering())
-		{
-			return num;
-		}
-		if (currentEnergy < num)
-		{
-			return 0;
-		}
-		return num;
-	}
-
-	public virtual int CalculateCurrentEnergy(int inputAmount, int inputSlot)
-	{
-		return inputAmount;
-	}
-
-	public virtual int GetCurrentEnergy()
-	{
-		return Mathf.Clamp(currentEnergy - ConsumptionAmount(), 0, currentEnergy);
-	}
-
-	public virtual int GetPassthroughAmount(int outputSlot = 0)
-	{
-		if (outputSlot < 0 || outputSlot >= outputs.Length)
-		{
-			return 0;
-		}
-		int num = ((cachedOutputsUsed == 0) ? 1 : cachedOutputsUsed);
-		return GetCurrentEnergy() / num;
-	}
-
-	public virtual void UpdateHasPower(int inputAmount, int inputSlot)
-	{
-		SetFlagLocal(Flags.Reserved8, GetHasPower(inputAmount, inputSlot));
-	}
-
-	public virtual bool GetHasPower(int inputAmount, int inputSlot)
-	{
-		if (inputAmount >= ConsumptionAmount())
-		{
-			return inputAmount > 0;
-		}
-		return false;
-	}
-
-	public void TouchInternal()
-	{
-		int num = GetPassthroughAmount();
-		if (infiniteIoPower && GetQueueType() == QueueType.ElectricLowPriority)
-		{
-			num = 999;
-		}
-		bool num2 = lastPassthroughEnergy != num;
-		lastPassthroughEnergy = num;
-		if (num2)
-		{
-			IOStateChanged(currentEnergy, 0);
-			ensureOutputsUpdated = true;
-		}
-		if (!PreventDuplicatesInQueue || !_processQueues[GetQueueType()].Contains(this))
-		{
-			_processQueues[GetQueueType()].Enqueue(this);
-		}
-	}
-
-	public virtual void UpdateFromInput(int inputAmount, int inputSlot)
-	{
-		if (Interface.CallHook("OnInputUpdate", (object)this, (object)inputAmount, (object)inputSlot) != null)
-		{
-			return;
-		}
-		if (inputs[inputSlot].type != ioType || inputs[inputSlot].type == IOType.Industrial)
-		{
-			IOStateChanged(inputAmount, inputSlot);
-			return;
-		}
-		UpdateHasPower(inputAmount, inputSlot);
-		lastEnergy = currentEnergy;
-		currentEnergy = CalculateCurrentEnergy(inputAmount, inputSlot);
-		int num = GetPassthroughAmount();
-		if (infiniteIoPower && GetQueueType() == QueueType.ElectricLowPriority)
-		{
-			num = 999;
-		}
-		bool flag = lastPassthroughEnergy != num;
-		lastPassthroughEnergy = num;
-		if (currentEnergy != lastEnergy || flag)
-		{
-			IOStateChanged(inputAmount, inputSlot);
-			ensureOutputsUpdated = true;
-		}
-		_processQueues[GetQueueType()].Enqueue(this);
-	}
-
-	public virtual void TouchIOState()
-	{
-		if (!base.isClient)
-		{
-			TouchInternal();
-		}
-	}
-
-	public virtual void SendIONetworkUpdate()
-	{
-		SendNetworkUpdate_Flags();
-	}
-
-	public bool IsFlickering()
-	{
-		if (changedCount > 5)
-		{
-			return Time.realtimeSinceStartup - lastChangeTime < 1f;
-		}
-		return false;
-	}
-
-	public virtual void IOStateChanged(int inputAmount, int inputSlot)
-	{
-		if (Time.realtimeSinceStartup - lastChangeTime > 1f)
-		{
-			changedCount = 1;
-		}
-		else
-		{
-			changedCount++;
-		}
-		lastChangeTime = Time.realtimeSinceStartup;
-	}
-
-	public virtual void OnCircuitChanged(bool forceUpdate)
-	{
-		if (forceUpdate)
-		{
-			MarkDirtyForceUpdateOutputs();
-		}
-	}
-
-	public virtual void SendChangedToRoot(bool forceUpdate)
-	{
-		List<IOEntity> existing = Pool.Get<List<IOEntity>>();
-		SendChangedToRootRecursive(forceUpdate, ref existing);
-		Pool.FreeUnmanaged<IOEntity>(ref existing);
-	}
-
-	public virtual void SendChangedToRootRecursive(bool forceUpdate, ref List<IOEntity> existing)
-	{
-		bool flag = IsRootEntity();
-		if (existing.Contains(this))
-		{
-			return;
-		}
-		existing.Add(this);
-		bool flag2 = false;
-		for (int i = 0; i < inputs.Length; i++)
-		{
-			IOSlot iOSlot = inputs[i];
-			if (!iOSlot.mainPowerSlot)
-			{
-				continue;
-			}
-			IOEntity iOEntity = iOSlot.connectedTo.Get();
-			if (!((Object)(object)iOEntity == (Object)null) && !existing.Contains(iOEntity))
-			{
-				flag2 = true;
-				if (forceUpdate)
-				{
-					iOEntity.ensureOutputsUpdated = true;
-				}
-				iOEntity.SendChangedToRootRecursive(forceUpdate, ref existing);
-			}
-		}
-		if (flag)
-		{
-			forceUpdate = forceUpdate && !flag2;
-			OnCircuitChanged(forceUpdate);
-		}
-	}
-
-	public void NotifyIndustrialNetworkChanged()
-	{
-		List<IOEntity> list = Pool.Get<List<IOEntity>>();
-		OnIndustrialNetworkChanged();
-		NotifyIndustrialNetworkChanged(list, input: true, 128);
-		list.Clear();
-		NotifyIndustrialNetworkChanged(list, input: false, 128);
-		Pool.FreeUnmanaged<IOEntity>(ref list);
-	}
-
-	private void NotifyIndustrialNetworkChanged(List<IOEntity> existing, bool input, int maxDepth)
-	{
-		if (maxDepth <= 0 || existing.Contains(this))
-		{
-			return;
-		}
-		if (existing.Count != 0)
-		{
-			OnIndustrialNetworkChanged();
-		}
-		existing.Add(this);
-		IOSlot[] array = (input ? inputs : outputs);
-		foreach (IOSlot iOSlot in array)
-		{
-			if (iOSlot.type == IOType.Industrial && (Object)(object)iOSlot.connectedTo.Get() != (Object)null)
-			{
-				iOSlot.connectedTo.Get().NotifyIndustrialNetworkChanged(existing, input, maxDepth - 1);
-			}
-		}
-	}
-
-	protected virtual void OnIndustrialNetworkChanged()
-	{
-	}
-
-	public bool ShouldUpdateOutputs()
-	{
-		if (Time.realtimeSinceStartup - lastUpdateTime < responsetime)
-		{
-			lastUpdateBlockedFrame = Time.frameCount;
-			_processQueues[GetQueueType()].Enqueue(this);
-			return false;
-		}
-		lastUpdateTime = Time.realtimeSinceStartup;
-		SendIONetworkUpdate();
-		if (outputs.Length == 0)
-		{
-			ensureOutputsUpdated = false;
-			return false;
-		}
-		return true;
-	}
-
-	public virtual void UpdateOutputs()
-	{
-		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
-		if (Interface.CallHook("OnOutputUpdate", (object)this) != null || !ShouldUpdateOutputs() || !ensureOutputsUpdated)
-		{
-			return;
-		}
-		ensureOutputsUpdated = false;
-		TimeWarning val = TimeWarning.New("ProcessIOOutputs", 0);
-		try
-		{
-			for (int i = 0; i < outputs.Length; i++)
-			{
-				IOSlot iOSlot = outputs[i];
-				bool flag = true;
-				IOEntity iOEntity = iOSlot.connectedTo.Get();
-				if (!((Object)(object)iOEntity != (Object)null))
-				{
-					continue;
-				}
-				if (iOSlot.type == IOType.Fluidic && !DisregardGravityRestrictionsOnLiquid && !iOEntity.DisregardGravityRestrictionsOnLiquid)
-				{
-					TimeWarning val2 = TimeWarning.New("FluidOutputProcessing", 0);
-					try
-					{
-						if (!iOEntity.AllowLiquidPassthrough(this, ((Component)this).transform.TransformPoint(iOSlot.handlePosition)))
-						{
-							flag = false;
-						}
-					}
-					finally
-					{
-						((IDisposable)val2)?.Dispose();
-					}
-				}
-				int passthroughAmount = GetPassthroughAmount(i);
-				iOEntity.UpdateFromInput(flag ? passthroughAmount : 0, iOSlot.connectedToSlot);
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-
-	public override void Spawn()
-	{
-		base.Spawn();
-		if (!Application.isLoadingSave)
-		{
-			Init();
-		}
-	}
-
-	public override void PostServerLoad()
-	{
-		base.PostServerLoad();
-		Init();
-	}
-
-	public override void PostMapEntitySpawn()
-	{
-		base.PostMapEntitySpawn();
-		Init();
-	}
-
-	public override void Save(SaveInfo info)
-	{
-		//IL_0065: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00cb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0127: Unknown result type (might be due to invalid IL or missing references)
-		//IL_012c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0180: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0185: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01b2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01b7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01df: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01e4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ef: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01f1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01f6: Unknown result type (might be due to invalid IL or missing references)
-		base.Save(info);
-		info.msg.ioEntity = Pool.Get<IOEntity>();
-		info.msg.ioEntity.inputs = Pool.Get<List<IOConnection>>();
-		info.msg.ioEntity.outputs = Pool.Get<List<IOConnection>>();
-		IOSlot[] array = inputs;
-		foreach (IOSlot iOSlot in array)
-		{
-			IOConnection val = Pool.Get<IOConnection>();
-			val.connectedID = iOSlot.connectedTo.entityRef.uid;
-			val.connectedToSlot = iOSlot.connectedToSlot;
-			val.niceName = iOSlot.niceName;
-			val.type = (int)iOSlot.type;
-			val.inUse = ((NetworkableId)(ref val.connectedID)).IsValid;
-			val.colour = (int)iOSlot.wireColour;
-			val.lineThickness = iOSlot.lineThickness;
-			if (info.forDisk)
-			{
-				val.originPosition = iOSlot.originPosition;
-				val.originRotation = iOSlot.originRotation;
-			}
-			info.msg.ioEntity.inputs.Add(val);
-		}
-		array = outputs;
-		foreach (IOSlot iOSlot2 in array)
-		{
-			IOConnection val2 = Pool.Get<IOConnection>();
-			val2.connectedID = iOSlot2.connectedTo.entityRef.uid;
-			val2.connectedToSlot = iOSlot2.connectedToSlot;
-			val2.niceName = iOSlot2.niceName;
-			val2.type = (int)iOSlot2.type;
-			val2.inUse = ((NetworkableId)(ref val2.connectedID)).IsValid;
-			val2.colour = (int)iOSlot2.wireColour;
-			val2.worldSpaceRotation = iOSlot2.worldSpaceLineEndRotation;
-			val2.lineThickness = iOSlot2.lineThickness;
-			if (info.forDisk)
-			{
-				val2.originPosition = iOSlot2.originPosition;
-				val2.originRotation = iOSlot2.originRotation;
-			}
-			if (iOSlot2.linePoints != null)
-			{
-				val2.linePointList = Pool.Get<List<LineVec>>();
-				for (int j = 0; j < iOSlot2.linePoints.Length; j++)
-				{
-					Vector3 val3 = iOSlot2.linePoints[j];
-					LineVec val4 = Pool.Get<LineVec>();
-					val4.vec = Vector4.op_Implicit(val3);
-					if (iOSlot2.slackLevels.Length > j)
-					{
-						val4.vec.w = iOSlot2.slackLevels[j];
-					}
-					val2.linePointList.Add(val4);
-				}
-			}
-			if (iOSlot2.lineAnchors != null)
-			{
-				val2.lineAnchorList = Pool.Get<List<WireLineAnchorInfo>>();
-				for (int k = 0; k < iOSlot2.lineAnchors.Length; k++)
-				{
-					if (iOSlot2.lineAnchors[k].entityRef.IsValid(serverside: true))
-					{
-						WireLineAnchorInfo item = iOSlot2.lineAnchors[k].ToInfo();
-						val2.lineAnchorList.Add(item);
-					}
-				}
-			}
-			info.msg.ioEntity.outputs.Add(val2);
-		}
-	}
-
-	public virtual float IOInput(IOEntity from, IOType inputType, float inputAmount, int slot = 0)
-	{
-		IOSlot[] array = outputs;
-		foreach (IOSlot iOSlot in array)
-		{
-			if ((Object)(object)iOSlot.connectedTo.Get() != (Object)null)
-			{
-				inputAmount = iOSlot.connectedTo.Get().IOInput(this, iOSlot.type, inputAmount, iOSlot.connectedToSlot);
-			}
-		}
-		return inputAmount;
-	}
-
-	public bool Disconnect(int index, bool isInput)
-	{
-		if (index >= (isInput ? inputs.Length : outputs.Length))
-		{
-			return false;
-		}
-		IOSlot iOSlot = (isInput ? inputs[index] : outputs[index]);
-		if ((Object)(object)iOSlot.connectedTo.Get() == (Object)null)
-		{
-			return false;
-		}
-		IOEntity iOEntity = iOSlot.connectedTo.Get();
-		IOSlot obj = (isInput ? iOEntity.outputs[iOSlot.connectedToSlot] : iOEntity.inputs[iOSlot.connectedToSlot]);
-		if (isInput)
-		{
-			UpdateFromInput(0, index);
-		}
-		else if (Object.op_Implicit((Object)(object)iOEntity))
-		{
-			iOEntity.UpdateFromInput(0, iOSlot.connectedToSlot);
-		}
-		iOSlot.Clear();
-		obj.Clear();
-		MarkDirtyForceUpdateOutputs();
-		SendNetworkUpdateImmediate();
-		RefreshIndustrialPreventBuilding();
-		if ((Object)(object)iOEntity != (Object)null)
-		{
-			iOEntity.RefreshIndustrialPreventBuilding();
-		}
-		if (isInput && (Object)(object)iOEntity != (Object)null)
-		{
-			iOEntity.SendChangedToRoot(forceUpdate: true);
-		}
-		else if (!isInput)
-		{
-			IOSlot[] array = inputs;
-			foreach (IOSlot iOSlot2 in array)
-			{
-				if (iOSlot2.mainPowerSlot && Object.op_Implicit((Object)(object)iOSlot2.connectedTo.Get()))
-				{
-					iOSlot2.connectedTo.Get().SendChangedToRoot(forceUpdate: true);
-				}
-			}
-			OnOutputDisconnected(index);
-		}
-		iOEntity.SendNetworkUpdateImmediate();
-		if (ioType == IOType.Industrial)
-		{
-			NotifyIndustrialNetworkChanged();
-		}
-		if ((Object)(object)iOEntity != (Object)null && iOEntity.ioType == IOType.Industrial)
-		{
-			iOEntity.NotifyIndustrialNetworkChanged();
-		}
-		return true;
-	}
-
-	protected virtual void OnOutputDisconnected(int index)
-	{
-	}
-
-	public void DisconnectAll()
-	{
-		for (int i = 0; i < inputs.Length; i++)
-		{
-			Disconnect(i, isInput: true);
-		}
-		for (int j = 0; j < outputs.Length; j++)
-		{
-			Disconnect(j, isInput: false);
-		}
-	}
-
-	public void ConnectTo(IOEntity entity, int outputIndex, int inputIndex)
-	{
-		ConnectTo(entity, outputIndex, inputIndex, new List<Vector3>(), new List<float>(), new LineAnchor[0]);
-	}
-
-	public void ConnectTo(IOEntity entity, int outputIndex, int inputIndex, List<Vector3> points, List<float> slackLevels, LineAnchor[] lineAnchors, WireTool.WireColour colour = WireTool.WireColour.Gray)
-	{
-		//IL_008c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bf: Unknown result type (might be due to invalid IL or missing references)
-		IOSlot obj = entity.inputs[inputIndex];
-		obj.connectedTo.Set(this);
-		obj.connectedToSlot = outputIndex;
-		obj.wireColour = colour;
-		obj.connectedTo.Init();
-		IOSlot obj2 = outputs[outputIndex];
-		obj2.connectedTo.Set(entity);
-		obj2.connectedToSlot = inputIndex;
-		obj2.linePoints = points.ToArray();
-		obj2.slackLevels = slackLevels.ToArray();
-		obj2.lineAnchors = lineAnchors;
-		obj2.wireColour = colour;
-		obj2.connectedTo.Init();
-		obj2.worldSpaceLineEndRotation = ((Component)entity).transform.TransformDirection(entity.inputs[inputIndex].handleDirection);
-		obj2.originPosition = ((Component)this).transform.position;
-		Quaternion rotation = ((Component)this).transform.rotation;
-		obj2.originRotation = ((Quaternion)(ref rotation)).eulerAngles;
-		MarkDirtyForceUpdateOutputs();
-		SendNetworkUpdate();
-		entity.SendNetworkUpdate();
-		SendChangedToRoot(forceUpdate: true);
-		RefreshIndustrialPreventBuilding();
-	}
-
-	public void NotifyClientsLineChanged()
-	{
-		ClientRPC(RpcTarget.NetworkGroup("ForceLinesUpdate"));
-	}
-
-	[PoolAnalyzerNonCaching]
-	public void FindContainerSource(List<ContainerInputOutput> found, int depth, bool input, List<IOEntity> ignoreList, int parentId = -1, int stackSize = 0)
-	{
-		if (depth <= 0 || found.Count >= 32)
-		{
-			return;
-		}
-		int num = 0;
-		int num2 = 1;
-		IOSlot[] array;
-		if (!input)
-		{
-			num2 = 0;
-			array = outputs;
-			for (int i = 0; i < array.Length; i++)
-			{
-				if (array[i].type == IOType.Industrial)
-				{
-					num2++;
-				}
-			}
-		}
-		List<int> list = Pool.Get<List<int>>();
-		array = (input ? inputs : outputs);
-		foreach (IOSlot iOSlot in array)
-		{
-			num++;
-			if (iOSlot.type != IOType.Industrial)
-			{
-				continue;
-			}
-			IOEntity iOEntity = iOSlot.connectedTo.Get(base.isServer);
-			if (!((Object)(object)iOEntity != (Object)null) || ignoreList.Contains(iOEntity))
-			{
-				continue;
-			}
-			int num3 = -1;
-			if (iOEntity is IIndustrialStorage storage2)
-			{
-				num = iOSlot.connectedToSlot;
-				if (GetExistingCount(storage2) < 2)
-				{
-					found.Add(new ContainerInputOutput
-					{
-						SlotIndex = num,
-						Storage = storage2,
-						ParentStorage = parentId,
-						MaxStackSize = stackSize / num2
-					});
-					num3 = found.Count - 1;
-					list.Add(num3);
-				}
-			}
-			else
-			{
-				ignoreList.Add(iOEntity);
-			}
-			if ((!(iOEntity is IIndustrialStorage) || iOEntity is IndustrialStorageAdaptor) && !(iOEntity is IndustrialConveyor) && (Object)(object)iOEntity != (Object)null)
-			{
-				iOEntity.FindContainerSource(found, depth - 1, input, ignoreList, (num3 == -1) ? parentId : num3, stackSize / num2);
-			}
-		}
-		int count = list.Count;
-		foreach (int item in list)
-		{
-			ContainerInputOutput value = found[item];
-			value.IndustrialSiblingCount = count;
-			found[item] = value;
-		}
-		Pool.FreeUnmanaged<int>(ref list);
-		int GetExistingCount(IIndustrialStorage storage)
-		{
-			int num4 = 0;
-			foreach (ContainerInputOutput item2 in found)
-			{
-				if (item2.Storage == storage)
-				{
-					num4++;
-				}
-			}
-			return num4;
-		}
-	}
-
-	public virtual bool AllowLiquidPassthrough(IOEntity fromSource, Vector3 sourceWorldPosition, bool forPlacement = false)
-	{
-		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
-		if (fromSource.DisregardGravityRestrictionsOnLiquid || DisregardGravityRestrictionsOnLiquid)
-		{
-			return true;
-		}
-		if (inputs.Length == 0)
-		{
-			return false;
-		}
-		Vector3 val = ((Component)this).transform.TransformPoint(inputs[0].handlePosition);
-		float num = sourceWorldPosition.y - val.y;
-		if (num > 0f)
-		{
-			return true;
-		}
-		if (Mathf.Abs(num) < LiquidPassthroughGravityThreshold)
-		{
-			return true;
-		}
-		return false;
-	}
-
-	public override void Load(LoadInfo info)
-	{
-		//IL_00bc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0148: Unknown result type (might be due to invalid IL or missing references)
-		//IL_014d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_015b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0160: Unknown result type (might be due to invalid IL or missing references)
-		//IL_027c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0300: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0305: Unknown result type (might be due to invalid IL or missing references)
-		//IL_033f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0332: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0344: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0369: Unknown result type (might be due to invalid IL or missing references)
-		//IL_036e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0372: Unknown result type (might be due to invalid IL or missing references)
-		//IL_035c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0377: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0445: Unknown result type (might be due to invalid IL or missing references)
-		//IL_044a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_044f: Unknown result type (might be due to invalid IL or missing references)
-		base.Load(info);
-		if (info.msg.ioEntity == null)
-		{
-			return;
-		}
-		if (!info.fromDisk && info.msg.ioEntity.inputs != null)
-		{
-			int count = info.msg.ioEntity.inputs.Count;
-			if (inputs.Length != count)
-			{
-				inputs = new IOSlot[count];
-			}
-			for (int i = 0; i < count; i++)
-			{
-				if (inputs[i] == null)
-				{
-					inputs[i] = new IOSlot();
-				}
-				IOConnection val = info.msg.ioEntity.inputs[i];
-				inputs[i].connectedTo = new IORef();
-				inputs[i].connectedTo.entityRef.uid = val.connectedID;
-				if (base.isClient)
-				{
-					inputs[i].connectedTo.InitClient();
-				}
-				inputs[i].connectedToSlot = val.connectedToSlot;
-				inputs[i].niceName = val.niceName;
-				inputs[i].type = (IOType)val.type;
-				inputs[i].wireColour = (WireTool.WireColour)val.colour;
-				inputs[i].lineThickness = val.lineThickness;
-				inputs[i].originPosition = val.originPosition;
-				inputs[i].originRotation = val.originRotation;
-			}
-		}
-		if (info.msg.ioEntity.outputs != null)
-		{
-			int count2 = info.msg.ioEntity.outputs.Count;
-			IOSlot[] array = null;
-			if (outputs.Length != count2 && count2 > 0)
-			{
-				array = outputs;
-				outputs = new IOSlot[count2];
-				for (int j = 0; j < array.Length; j++)
-				{
-					if (j < count2)
-					{
-						outputs[j] = array[j];
-					}
-				}
-			}
-			for (int k = 0; k < count2; k++)
-			{
-				if (outputs[k] == null)
-				{
-					outputs[k] = new IOSlot();
-				}
-				IOConnection val2 = info.msg.ioEntity.outputs[k];
-				if (val2.linePointList == null || val2.linePointList.Count == 0 || !((NetworkableId)(ref val2.connectedID)).IsValid)
-				{
-					outputs[k].Clear();
-				}
-				outputs[k].connectedTo = new IORef();
-				outputs[k].connectedTo.entityRef.uid = val2.connectedID;
-				if (base.isClient)
-				{
-					outputs[k].connectedTo.InitClient();
-				}
-				outputs[k].connectedToSlot = val2.connectedToSlot;
-				outputs[k].niceName = val2.niceName;
-				outputs[k].type = (IOType)val2.type;
-				outputs[k].wireColour = (WireTool.WireColour)val2.colour;
-				outputs[k].worldSpaceLineEndRotation = val2.worldSpaceRotation;
-				outputs[k].lineThickness = val2.lineThickness;
-				outputs[k].originPosition = (info.fromCopy ? ((Component)this).transform.position : val2.originPosition);
-				IOSlot obj = outputs[k];
-				Vector3 originRotation;
-				if (!info.fromCopy)
-				{
-					originRotation = val2.originRotation;
-				}
-				else
-				{
-					Quaternion rotation = ((Component)this).transform.rotation;
-					originRotation = ((Quaternion)(ref rotation)).eulerAngles;
-				}
-				obj.originRotation = originRotation;
-				if (!info.fromDisk && !base.isClient)
-				{
-					continue;
-				}
-				List<LineVec> list = val2.linePointList ?? new List<LineVec>();
-				if (outputs[k].linePoints == null || outputs[k].linePoints.Length != list.Count)
-				{
-					outputs[k].linePoints = (Vector3[])(object)new Vector3[list.Count];
-				}
-				if (outputs[k].slackLevels == null || outputs[k].slackLevels.Length != list.Count)
-				{
-					outputs[k].slackLevels = new float[list.Count];
-				}
-				for (int l = 0; l < list.Count; l++)
-				{
-					outputs[k].linePoints[l] = Vector4.op_Implicit(list[l].vec);
-					outputs[k].slackLevels[l] = list[l].vec.w;
-				}
-				List<WireLineAnchorInfo> list2 = val2.lineAnchorList ?? new List<WireLineAnchorInfo>();
-				if (outputs[k].lineAnchors == null || outputs[k].lineAnchors.Length != list2.Count)
-				{
-					outputs[k].lineAnchors = new LineAnchor[list2.Count];
-				}
-				for (int m = 0; m < list2.Count; m++)
-				{
-					WireLineAnchorInfo val3 = list2[m];
-					if (((NetworkableId)(ref val3.parentID)).IsValid)
-					{
-						LineAnchor lineAnchor = new LineAnchor(val3);
-						outputs[k].lineAnchors[m] = lineAnchor;
-					}
-				}
-			}
-		}
-		RefreshIndustrialPreventBuilding();
-	}
-
-	public int GetConnectedInputCount()
-	{
-		int num = 0;
-		IOSlot[] array = inputs;
-		for (int i = 0; i < array.Length; i++)
-		{
-			if ((Object)(object)array[i].connectedTo.Get(base.isServer) != (Object)null)
-			{
-				num++;
-			}
-		}
-		return num;
-	}
-
-	public int GetConnectedOutputCount()
-	{
-		int num = 0;
-		IOSlot[] array = outputs;
-		for (int i = 0; i < array.Length; i++)
-		{
-			if ((Object)(object)array[i].connectedTo.Get(base.isServer) != (Object)null)
-			{
-				num++;
-			}
-		}
-		return num;
-	}
-
-	public bool HasConnections()
-	{
-		if (GetConnectedInputCount() <= 0)
-		{
-			return GetConnectedOutputCount() > 0;
-		}
-		return true;
-	}
-
-	public override void DestroyShared()
-	{
-		base.DestroyShared();
-		ClearIndustrialPreventBuilding();
-	}
-
-	public void RefreshIndustrialPreventBuilding()
-	{
-		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0062: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ae: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ce: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00da: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00df: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fe: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0103: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00eb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0108: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0115: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0117: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0171: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0173: Unknown result type (might be due to invalid IL or missing references)
-		if (!IndustrialLinePointsChanged())
-		{
-			return;
-		}
-		ClearIndustrialPreventBuilding();
-		Matrix4x4 localToWorldMatrix = ((Component)this).transform.localToWorldMatrix;
-		CapsuleCollider val6 = default(CapsuleCollider);
-		ColliderInfo_Pipe colliderInfo_Pipe = default(ColliderInfo_Pipe);
-		for (int i = 0; i < outputs.Length; i++)
-		{
-			IOSlot iOSlot = outputs[i];
-			if (!HasIndustrialLine(iOSlot))
-			{
-				continue;
-			}
-			Vector3[] linePoints = iOSlot.linePoints;
-			foreach (Vector3 val in linePoints)
-			{
-				spawnedColliderLinePoints.Add(new Vector4(val.x, val.y, val.z, (float)i));
-			}
-			Vector3 val2 = ((Matrix4x4)(ref localToWorldMatrix)).MultiplyPoint3x4(iOSlot.linePoints[0]);
-			for (int k = 1; k < iOSlot.linePoints.Length; k++)
-			{
-				Vector3 val3 = ((Matrix4x4)(ref localToWorldMatrix)).MultiplyPoint3x4(iOSlot.linePoints[k]);
-				Vector3 pos = Vector3.Lerp(val3, val2, 0.5f);
-				float num = Vector3.Distance(val3, val2);
-				Vector3 val4 = val3 - val2;
-				Quaternion val5;
-				if (!(((Vector3)(ref val4)).normalized != Vector3.zero))
-				{
-					val5 = Quaternion.identity;
-				}
-				else
-				{
-					val4 = val3 - val2;
-					val5 = Quaternion.LookRotation(((Vector3)(ref val4)).normalized);
-				}
-				Quaternion rot = val5;
-				GameObject obj = base.gameManager.CreatePrefab("assets/prefabs/misc/ioentitypreventbuilding.prefab", pos, rot);
-				obj.transform.SetParent(((Component)this).transform);
-				if (obj.TryGetComponent<CapsuleCollider>(ref val6))
-				{
-					val6.height = num + val6.radius;
-					spawnedColliders.Add((Collider)(object)val6);
-				}
-				if (obj.TryGetComponent<ColliderInfo_Pipe>(ref colliderInfo_Pipe))
-				{
-					colliderInfo_Pipe.OutputSlotIndex = i;
-					colliderInfo_Pipe.ParentEntity = this;
-				}
-				val2 = val3;
-			}
-		}
-	}
-
-	private void ClearIndustrialPreventBuilding()
-	{
-		foreach (Collider spawnedCollider in spawnedColliders)
-		{
-			base.gameManager.Retire(((Component)spawnedCollider).gameObject);
-		}
-		spawnedColliders.Clear();
-		spawnedColliderLinePoints.Clear();
-	}
-
-	private static bool HasIndustrialLine(IOSlot ioSlot)
-	{
-		if (ioSlot.type == IOType.Industrial && ioSlot.linePoints != null)
-		{
-			return ioSlot.linePoints.Length > 1;
-		}
-		return false;
-	}
-
-	private bool IndustrialLinePointsChanged()
-	{
-		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
-		int num = 0;
-		for (int i = 0; i < outputs.Length; i++)
-		{
-			IOSlot iOSlot = outputs[i];
-			if (!HasIndustrialLine(iOSlot))
-			{
-				continue;
-			}
-			Vector3[] linePoints = iOSlot.linePoints;
-			foreach (Vector3 val in linePoints)
-			{
-				if (num >= spawnedColliderLinePoints.Count || spawnedColliderLinePoints[num] != new Vector4(val.x, val.y, val.z, (float)i))
-				{
-					return true;
-				}
-				num++;
-			}
-		}
-		return num != spawnedColliderLinePoints.Count;
-	}
-
-	public override void Reskin_Preserve(ref SprayCan.ReskinPreserveInfo preserveInfo)
-	{
-		base.Reskin_Preserve(ref preserveInfo);
-		ref IOEntityPreserveInfo ioEntityPreserve = ref preserveInfo.ioEntityPreserve;
-		ioEntityPreserve.connectionInfos = Pool.Get<List<ConnectionPreserveInfo>>();
-		ioEntityPreserve.outputInfos = new SlotPreserveInfo[outputs.Length];
-		ioEntityPreserve.inputInfos = new SlotPreserveInfo[inputs.Length];
-		for (int i = 0; i < outputs.Length; i++)
-		{
-			IOSlot iOSlot = outputs[i];
-			IOEntity iOEntity = iOSlot.connectedTo.Get();
-			if (!((Object)(object)iOEntity == (Object)null))
-			{
-				iOSlot.Preserve(ref ioEntityPreserve.outputInfos[i]);
-				SlotPreserveInfo preserve = default(SlotPreserveInfo);
-				iOEntity.inputs[iOSlot.connectedToSlot].Preserve(ref preserve);
-				ioEntityPreserve.connectionInfos.Add(new ConnectionPreserveInfo
-				{
-					slotInfo = preserve,
-					connectedEntity = iOEntity,
-					index = iOSlot.connectedToSlot,
-					isOutput = false
-				});
-			}
-		}
-		for (int j = 0; j < inputs.Length; j++)
-		{
-			IOSlot iOSlot2 = inputs[j];
-			IOEntity iOEntity2 = iOSlot2.connectedTo.Get();
-			if (!((Object)(object)iOEntity2 == (Object)null))
-			{
-				iOSlot2.Preserve(ref ioEntityPreserve.inputInfos[j]);
-				SlotPreserveInfo preserve2 = default(SlotPreserveInfo);
-				iOEntity2.outputs[iOSlot2.connectedToSlot].Preserve(ref preserve2);
-				ioEntityPreserve.connectionInfos.Add(new ConnectionPreserveInfo
-				{
-					slotInfo = preserve2,
-					connectedEntity = iOEntity2,
-					index = iOSlot2.connectedToSlot,
-					isOutput = true
-				});
-			}
-		}
-	}
-
-	public override void Reskin_Restore(ref SprayCan.ReskinPreserveInfo preserveInfo)
-	{
-		base.Reskin_Restore(ref preserveInfo);
-		ref IOEntityPreserveInfo ioEntityPreserve = ref preserveInfo.ioEntityPreserve;
-		if (ioEntityPreserve.inputInfos == null || ioEntityPreserve.outputInfos == null)
-		{
-			return;
-		}
-		for (int i = 0; i < Mathf.Min(outputs.Length, ioEntityPreserve.outputInfos.Length); i++)
-		{
-			outputs[i].Restore(ref ioEntityPreserve.outputInfos[i]);
-		}
-		for (int j = 0; j < Mathf.Min(inputs.Length, ioEntityPreserve.inputInfos.Length); j++)
-		{
-			if (!((Object)(object)ioEntityPreserve.inputInfos[j].connectedTo == (Object)null))
-			{
-				inputs[j].Restore(ref ioEntityPreserve.inputInfos[j]);
-			}
-		}
-		HashSet<IOEntity> hashSet = Pool.Get<HashSet<IOEntity>>();
-		foreach (ConnectionPreserveInfo connectionInfo in ioEntityPreserve.connectionInfos)
-		{
-			SlotPreserveInfo preserve = connectionInfo.slotInfo;
-			preserve.connectedTo = this;
-			if (!((Object)(object)connectionInfo.connectedEntity == (Object)null))
-			{
-				if (connectionInfo.isOutput)
-				{
-					connectionInfo.connectedEntity.outputs[connectionInfo.index].Restore(ref preserve);
-				}
-				else
-				{
-					connectionInfo.connectedEntity.inputs[connectionInfo.index].Restore(ref preserve);
-				}
-				hashSet.Add(connectionInfo.connectedEntity);
-			}
-		}
-		SnapLinesToHandlePositions(hashSet);
-		foreach (IOEntity item in hashSet)
-		{
-			item.MarkDirtyForceUpdateOutputs();
-			item.SendNetworkUpdateImmediate();
-			item.NotifyClientsLineChanged();
-		}
-		Pool.FreeUnmanaged<IOEntity>(ref hashSet);
-		Pool.FreeUnmanaged<ConnectionPreserveInfo>(ref ioEntityPreserve.connectionInfos);
-	}
-
-	[PoolAnalyzerNonCaching]
-	public void SnapLinesToHandlePositions(HashSet<IOEntity> toUpdate)
-	{
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0039: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0094: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00aa: Unknown result type (might be due to invalid IL or missing references)
-		IOSlot[] array = outputs;
-		foreach (IOSlot iOSlot in array)
-		{
-			if (iOSlot.IsConnected() && iOSlot.linePoints != null && iOSlot.linePoints.Length != 0)
-			{
-				iOSlot.linePoints[^1] = iOSlot.handlePosition;
-				toUpdate.Add(this);
-			}
-		}
-		array = inputs;
-		foreach (IOSlot iOSlot2 in array)
-		{
-			if (iOSlot2.IsConnected())
-			{
-				IOEntity iOEntity = iOSlot2.connectedTo.Get();
-				IOSlot obj = iOEntity.outputs[iOSlot2.connectedToSlot];
-				Vector3 val = ((Component)this).transform.TransformPoint(iOSlot2.handlePosition);
-				obj.linePoints[0] = ((Component)iOEntity).transform.InverseTransformPoint(val);
-				toUpdate.Add(iOEntity);
-			}
-		}
-	}
-}
-
-
-public enum IOType
-{
-	Electric,
-	Fluidic,
-	Kinetic,
-	Generic,
-	Industrial
-}
-
-
-public enum QueueType
-{
-	ElectricLowPriority,
-	ElectricHighPriority,
-	Fluidic,
-	Kinetic,
-	Generic,
-	Industrial
 }
 
 

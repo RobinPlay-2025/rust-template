@@ -2,8 +2,8 @@ using System;
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 
-[Embedded]
 [CompilerGenerated]
+[Embedded]
 internal sealed class IsUnmanagedAttribute : Attribute
 {
 }
@@ -59,7 +59,7 @@ public abstract class BaseNetwork
 {
 	private struct DelayedRead
 	{
-		public NetRead Read;
+		public PendingRead Read;
 
 		public long DeliverAtTimestamp;
 	}
@@ -91,7 +91,7 @@ public abstract class BaseNetwork
 
 	private Stopwatch stopwatch = new Stopwatch();
 
-	private ConcurrentQueue<NetRead> readQueue;
+	private ConcurrentQueue<PendingRead> readQueue;
 
 	private ConcurrentQueue<PendingWrite> writeQueue;
 
@@ -194,7 +194,7 @@ public abstract class BaseNetwork
 		}
 		if (Multithreading)
 		{
-			readQueue = new ConcurrentQueue<NetRead>();
+			readQueue = new ConcurrentQueue<PendingRead>();
 			writeQueue = new ConcurrentQueue<PendingWrite>();
 			decryptQueue = new ConcurrentQueue<NetRead>();
 			readQueueSizeInBytes = 0;
@@ -251,11 +251,11 @@ public abstract class BaseNetwork
 		writeThreadReset.Set();
 	}
 
-	public void EnqueueRead(NetRead read)
+	public void EnqueueRead(PendingRead pending)
 	{
-		int value = (int)read.Length;
-		readQueue.Enqueue(read);
-		Interlocked.Add(ref readQueueSizeInBytes, value);
+		int length = pending.Length;
+		readQueue.Enqueue(pending);
+		Interlocked.Add(ref readQueueSizeInBytes, length);
 		Interlocked.Increment(ref readQueueCount);
 	}
 
@@ -284,8 +284,18 @@ public abstract class BaseNetwork
 	{
 	}
 
-	public virtual void ProcessRead(NetRead read)
+	protected virtual void ApplyEncryptionLevel(Connection connection, uint level)
 	{
+		connection.encryptionLevel = level;
+	}
+
+	public virtual void ProcessRead(PendingRead pending)
+	{
+	}
+
+	protected virtual PendingRead ParseRead(NetRead read)
+	{
+		return new PendingRead(read);
 	}
 
 	protected virtual bool TrySplitBatchedPacket(NetRead read)
@@ -315,13 +325,14 @@ public abstract class BaseNetwork
 
 	protected void EnqueueOrProcessRead(NetRead read)
 	{
+		PendingRead pending = ParseRead(read);
 		if (Multithreading)
 		{
-			EnqueueRead(read);
+			EnqueueRead(pending);
 		}
 		else
 		{
-			ProcessRead(read);
+			ProcessRead(pending);
 		}
 	}
 
@@ -420,6 +431,11 @@ public abstract class BaseNetwork
 					SetBatching(result.IsStartBatching);
 					continue;
 				}
+				if (result.EncryptionLevel.HasValue)
+				{
+					ApplyEncryptionLevel(result.Connection, result.EncryptionLevel.Value);
+					continue;
+				}
 				PacketCapture?.Capture(result.Write);
 				ProcessWrite(result.Write);
 			}
@@ -458,10 +474,10 @@ public abstract class BaseNetwork
 			stopwatch.Restart();
 			if (SimulatedReadLatencyMs <= 0f)
 			{
-				NetRead result;
+				PendingRead result;
 				while (readQueue.TryDequeue(out result))
 				{
-					Interlocked.Add(ref readQueueSizeInBytes, -(int)result.Length);
+					Interlocked.Add(ref readQueueSizeInBytes, -result.Length);
 					Interlocked.Decrement(ref readQueueCount);
 					decryptThreadReset.Set();
 					if (IsConnected())
@@ -502,7 +518,7 @@ public abstract class BaseNetwork
 		}
 	}
 
-	private bool TryEnqueueDelayed(NetRead read, long deliverAtTimestamp)
+	private bool TryEnqueueDelayed(PendingRead read, long deliverAtTimestamp)
 	{
 		if (delayedReadCount >= 4096)
 		{
@@ -532,7 +548,7 @@ public abstract class BaseNetwork
 
 	private void DequeueDelayed()
 	{
-		delayedReads[delayedReadHead].Read = null;
+		delayedReads[delayedReadHead].Read = default(PendingRead);
 		delayedReadHead++;
 		if (delayedReadHead >= 4096)
 		{
@@ -554,10 +570,10 @@ public abstract class BaseNetwork
 		EnsureDelayedReadQueue();
 		long timestamp = Stopwatch.GetTimestamp();
 		long num = (long)((double)simulatedReadLatencyMs * ((double)Stopwatch.Frequency / 1000.0));
-		NetRead result;
+		PendingRead result;
 		while (readQueue.TryDequeue(out result))
 		{
-			Interlocked.Add(ref readQueueSizeInBytes, -(int)result.Length);
+			Interlocked.Add(ref readQueueSizeInBytes, -result.Length);
 			Interlocked.Decrement(ref readQueueCount);
 			decryptThreadReset.Set();
 			if (!IsConnected())
@@ -578,7 +594,7 @@ public abstract class BaseNetwork
 		DelayedRead item;
 		while (TryPeekDelayed(out item) && item.DeliverAtTimestamp <= timestamp && IsConnected())
 		{
-			NetRead read = item.Read;
+			PendingRead read = item.Read;
 			DequeueDelayed();
 			ProcessRead(read);
 			if (!(stopwatch.Elapsed.TotalMilliseconds > (double)MaxReceiveTimeValue))
@@ -595,13 +611,16 @@ public abstract class BaseNetwork
 		return Interlocked.Read(in _timeCacheTicks);
 	}
 
-	protected Message StartMessage(Message.Type type, NetRead read)
+	protected Message StartMessage(Message.Type type, PendingRead pending)
 	{
 		Message message = Pool.Get<Message>();
 		message.peer = this;
 		message.type = type;
-		message.read = read;
-		NetProfileCapture.OnReceive(this, type, read);
+		message.read = pending.Read;
+		message.approval = pending.Approval;
+		message.entity = pending.Entity;
+		message.entityUpdateIndex = pending.EntityUpdateIndex;
+		NetProfileCapture.OnReceive(this, type, pending.Read);
 		return message;
 	}
 
@@ -706,7 +725,7 @@ public abstract class BaseNetwork
 
 private struct DelayedRead
 {
-	public NetRead Read;
+	public PendingRead Read;
 
 	public long DeliverAtTimestamp;
 }
@@ -743,6 +762,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using Network;
+using ProtoBuf;
 using SilentOrbit.ProtocolBuffers;
 using UnityEngine;
 
@@ -935,6 +955,8 @@ public class Connection
 	public Validation validate;
 
 	public ClientInfo info = new ClientInfo();
+
+	public PlayerAppearance characterAppearance;
 
 	public TimeSpan RecordTimeElapsed
 	{
@@ -1268,6 +1290,7 @@ using System;
 using Facepunch;
 using Network;
 using Network.Visibility;
+using ProtoBuf;
 using UnityEngine;
 
 public class Client : BaseNetwork
@@ -1327,6 +1350,8 @@ public class Client : BaseNetwork
 	public Connection Connection { get; protected set; }
 
 	public virtual bool IsPlaying { get; }
+
+	public virtual int MaxMessageSize => 4194304;
 
 	public string ConnectedAddress { get; set; } = "unset";
 
@@ -1423,6 +1448,48 @@ public class Client : BaseNetwork
 		}
 		batch.RemoveReference();
 		return true;
+	}
+
+	protected override PendingRead ParseRead(NetRead read)
+	{
+		Message.Type type = (Message.Type)(read.PeekPacketID() - 140);
+		if (type != Message.Type.Approved && type != Message.Type.Entities)
+		{
+			return new PendingRead(read);
+		}
+		if (read.connection != null && read.guid != read.connection.guid)
+		{
+			return new PendingRead(read);
+		}
+		Approval val = null;
+		Entity entity = null;
+		uint entityUpdateIndex = 0u;
+		try
+		{
+			read.Position = 1L;
+			if (type == Message.Type.Approved)
+			{
+				val = read.Proto<Approval>((Approval)null);
+				if (read.connection != null)
+				{
+					read.connection.encryptionLevel = val.encryption;
+				}
+			}
+			else
+			{
+				entityUpdateIndex = read.UInt32();
+				entity = read.Proto<Entity>((Entity)null);
+			}
+		}
+		catch (Exception ex)
+		{
+			Debug.LogException(ex);
+		}
+		finally
+		{
+			read.Position = 0L;
+		}
+		return new PendingRead(read, val, entity, entityUpdateIndex);
 	}
 
 	public bool StartRecording(string targetFilename, IDemoHeader header)
@@ -1626,6 +1693,7 @@ public class DemoClient : Client, IDisposable
 		NetRead netRead = Pool.Get<NetRead>();
 		netRead.Start(0uL, string.Empty, buffer);
 		Decrypt(netRead.connection, netRead);
+		PendingRead pending = ParseRead(netRead);
 		byte b = netRead.PacketID();
 		if (b < 140)
 		{
@@ -1640,7 +1708,7 @@ public class DemoClient : Client, IDisposable
 			netRead.RemoveReference();
 			return;
 		}
-		Message message = StartMessage((Message.Type)b, netRead);
+		Message message = StartMessage((Message.Type)b, pending);
 		if (callbackHandler != null)
 		{
 			try
@@ -1672,6 +1740,7 @@ public class DemoClient : Client, IDisposable
 
 using Facepunch;
 using Network;
+using ProtoBuf;
 
 public class Message : IPooled
 {
@@ -1725,6 +1794,12 @@ public class Message : IPooled
 
 	public NetRead read;
 
+	public Approval approval;
+
+	public Entity entity;
+
+	public uint entityUpdateIndex;
+
 	public Connection connection => read.connection;
 
 	void IPooled.LeavePool()
@@ -1733,6 +1808,19 @@ public class Message : IPooled
 
 	void IPooled.EnterPool()
 	{
+		Approval obj = approval;
+		if (obj != null)
+		{
+			obj.Dispose();
+		}
+		approval = null;
+		Entity obj2 = entity;
+		if (obj2 != null)
+		{
+			obj2.Dispose();
+		}
+		entity = null;
+		entityUpdateIndex = 0u;
 		read = null;
 		peer = null;
 		type = Type.First;
@@ -1976,7 +2064,7 @@ public class NetRead : Stream, IPooled
 		return Encoding.UTF8.GetString(segment.Array, segment.Offset, segment.Count);
 	}
 
-	public bool TemporaryBytesWithSize(out byte[] buffer, out int size)
+	public bool TemporaryBytesWithSize(out byte[] buffer, out int size, int maxSize = int.MaxValue)
 	{
 		buffer = byteBuffer;
 		size = 0;
@@ -1985,7 +2073,7 @@ public class NetRead : Stream, IPooled
 		{
 			return false;
 		}
-		if (num > byteBuffer.Length)
+		if (num > byteBuffer.Length || num > maxSize)
 		{
 			return false;
 		}
@@ -4894,6 +4982,31 @@ public static class AnalyticsKeys
 }
 
 
+using Network;
+using ProtoBuf;
+
+public readonly struct PendingRead
+{
+	public readonly NetRead Read;
+
+	public readonly Approval Approval;
+
+	public readonly Entity Entity;
+
+	public readonly uint EntityUpdateIndex;
+
+	public int Length => (int)Read.Length;
+
+	public PendingRead(NetRead read, Approval approval = null, Entity entity = null, uint entityUpdateIndex = 0u)
+	{
+		Read = read;
+		Approval = approval;
+		Entity = entity;
+		EntityUpdateIndex = entityUpdateIndex;
+	}
+}
+
+
 using System;
 
 [Flags]
@@ -4917,6 +5030,10 @@ internal readonly struct PendingWrite
 
 	public readonly PendingWriteFlags Flags;
 
+	public readonly Connection Connection;
+
+	public readonly uint? EncryptionLevel;
+
 	public bool IsStartBatching => (Flags & PendingWriteFlags.StartBatching) != 0;
 
 	public bool IsStopBatching => (Flags & PendingWriteFlags.StopBatching) != 0;
@@ -4937,6 +5054,21 @@ internal readonly struct PendingWrite
 	{
 		Write = write;
 		Flags = flags;
+		Connection = null;
+		EncryptionLevel = null;
+	}
+
+	private PendingWrite(Connection connection, uint encryptionLevel)
+	{
+		Write = null;
+		Flags = PendingWriteFlags.None;
+		Connection = connection;
+		EncryptionLevel = encryptionLevel;
+	}
+
+	public static PendingWrite SetEncryptionLevel(Connection connection, uint level)
+	{
+		return new PendingWrite(connection, level);
 	}
 }
 
@@ -5027,6 +5159,8 @@ public abstract class Server : BaseNetwork
 
 	public int port = 5678;
 
+	public int maxConnections = 1024;
+
 	public bool compressionEnabled;
 
 	public bool logging;
@@ -5114,6 +5248,25 @@ public abstract class Server : BaseNetwork
 		{
 			SendBatches();
 		}
+	}
+
+	public void SetEncryptionLevel(Connection connection, uint level)
+	{
+		if (BaseNetwork.Multithreading)
+		{
+			EnqueueWrite(PendingWrite.SetEncryptionLevel(connection, level));
+		}
+		else
+		{
+			ApplyEncryptionLevel(connection, level);
+		}
+	}
+
+	protected override void ApplyEncryptionLevel(Connection connection, uint level)
+	{
+		SendBatch(ref connection.orderedBatch, connection);
+		SendBatch(ref connection.unorderedBatch, connection);
+		base.ApplyEncryptionLevel(connection, level);
 	}
 
 	protected abstract int SendWrite(NetWrite write, Connection connection);

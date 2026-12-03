@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Rust.Platform.Steam;
+using Steamworks;
 using Steamworks.Data;
 using Steamworks.ServerList;
 
@@ -85,22 +86,34 @@ internal class IpListQuery : IServerQuery, IDisposable
 		Internet query = new Internet();
 		try
 		{
-			foreach (var (text, text2) in filters)
+			using (_cts.Token.Register(delegate
 			{
-				((Base)query).AddFilter(text, text2);
-			}
-			((Base)query).AddFilter("or", (servers.Count * 2).ToString());
-			foreach (string server in servers)
+				if (SteamClient.IsValid)
+				{
+					((Base)query).Dispose();
+				}
+			}))
 			{
-				((Base)query).AddFilter("gameaddr", server);
-				((Base)query).AddFilter("addr", server);
+				foreach (var (text, text2) in filters)
+				{
+					((Base)query).AddFilter(text, text2);
+				}
+				((Base)query).AddFilter("or", (servers.Count * 2).ToString());
+				foreach (string server in servers)
+				{
+					((Base)query).AddFilter("gameaddr", server);
+					((Base)query).AddFilter("addr", server);
+				}
+				((Base)query).OnResponsiveServer += _serverFoundHandler;
+				await ((Base)query).RunQueryAsync((float)timeoutSeconds);
 			}
-			((Base)query).OnResponsiveServer += _serverFoundHandler;
-			await ((Base)query).RunQueryAsync((float)timeoutSeconds);
 		}
 		finally
 		{
-			((IDisposable)query)?.Dispose();
+			if (query != null)
+			{
+				((IDisposable)query).Dispose();
+			}
 		}
 	}
 }
@@ -306,31 +319,31 @@ public class SteamItem : IPlayerItem
 	{
 		get
 		{
-			if (((InventoryItem)(ref Value)).Properties == null || !((InventoryItem)(ref Value)).Properties.TryGetValue("workshopid", out var value))
+			if (!ulong.TryParse(GetProperty("workshopid"), out var result))
 			{
 				return 0uL;
 			}
-			return ulong.Parse(value);
+			return result;
 		}
 	}
 
-	public string ItemShortName
-	{
-		get
-		{
-			if (((InventoryItem)(ref Value)).Properties == null || !((InventoryItem)(ref Value)).Properties.TryGetValue("itemshortname", out var value))
-			{
-				return null;
-			}
-			return value;
-		}
-	}
+	public string ItemShortName => GetProperty("itemshortname");
 
 	public SteamItem(InventoryItem item)
 	{
 		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0008: Unknown result type (might be due to invalid IL or missing references)
 		Value = item;
+	}
+
+	public string GetProperty(string name)
+	{
+		if (((InventoryItem)(ref Value)).Properties == null)
+		{
+			return null;
+		}
+		((InventoryItem)(ref Value)).Properties.TryGetValue(name, out var value);
+		return value;
 	}
 
 	public async Task Consume()
@@ -383,6 +396,12 @@ public class SteamItemDefinition : IPlayerItemDefinition, IEquatable<IPlayerItem
 	public ulong WorkshopId => Value.GetProperty<ulong>("workshopid");
 
 	public ulong WorkshopDownload => Value.GetProperty<ulong>("workshopdownload");
+
+	public string BundleContents => Value.GetProperty<string>("bundle");
+
+	public string StoreImages => Value.GetProperty<string>("store_images");
+
+	public string StoreSubtitle => Value.GetProperty<string>("store_subtitle");
 
 	internal SteamItemDefinition(InventoryDef value)
 	{
@@ -1074,17 +1093,6 @@ public class SteamWorkshopContent : IWorkshopContent
 		}
 	}
 
-	public bool IsInstalled
-	{
-		get
-		{
-			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-			Item value = Value;
-			return ((Item)(ref value)).IsInstalled;
-		}
-	}
-
 	public bool IsDownloadPending
 	{
 		get
@@ -1104,6 +1112,17 @@ public class SteamWorkshopContent : IWorkshopContent
 			//IL_0006: Unknown result type (might be due to invalid IL or missing references)
 			Item value = Value;
 			return ((Item)(ref value)).IsDownloading;
+		}
+	}
+
+	public bool IsInstalled
+	{
+		get
+		{
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+			Item value = Value;
+			return ((Item)(ref value)).IsInstalled;
 		}
 	}
 

@@ -416,6 +416,7 @@ public class BuildInfo
 }
 
 
+using System;
 using Facepunch;
 using Facepunch.Models;
 using UnityEngine;
@@ -425,6 +426,8 @@ public static class Application
 	private static MonoBehaviour _controller;
 
 	public static Facepunch.Models.Manifest Manifest;
+
+	public static readonly Guid SessionId = Guid.NewGuid();
 
 	public static MonoBehaviour Controller
 	{
@@ -1429,7 +1432,7 @@ public class ExceptionReporter : MonoBehaviour
 
 	public static string SentryProject { get; private set; }
 
-	public static int ReportMessageMaxLength { get; set; }
+	public static int ReportMessageMaxLength { get; set; } = 600;
 
 	public static bool Initialized { get; private set; }
 
@@ -1745,6 +1748,7 @@ public class ExceptionReporter : MonoBehaviour
 			request.Content = (HttpContent)new ByteArrayContent(payload);
 			((HttpHeaders)request.Content.Headers).TryAddWithoutValidation("Content-Type", "application/json; charset=utf-8");
 			((HttpHeaders)request.Headers).TryAddWithoutValidation("X-Facetry-Project", SentryProject);
+			WebUtil.AddSessionIdHeader(request);
 			CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10.0));
 			((HttpMessageInvoker)WebUtil.HttpClient).SendAsync(request, timeout.Token).ContinueWith(delegate(Task<HttpResponseMessage> completed)
 			{
@@ -1998,7 +2002,7 @@ public static class Manifest
 			{
 				LoadManifest(str);
 			}
-		});
+		}, sendSessionId: true);
 	}
 
 	private static void LoadManifest(string text)
@@ -2792,6 +2796,7 @@ public static class MinidumpUploader
 			{
 				request.Content = (HttpContent)(object)content;
 				((HttpHeaders)request.Headers).TryAddWithoutValidation("X-Facetry-Project", text2);
+				WebUtil.AddSessionIdHeader(request);
 				using CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60.0));
 				HttpResponseMessage val = await ((HttpMessageInvoker)WebUtil.HttpClient).SendAsync(request, timeout.Token).ConfigureAwait(continueOnCapturedContext: false);
 				try
@@ -2818,25 +2823,29 @@ public static class MinidumpUploader
 
 
 using Facepunch;
+using Facepunch.Models;
 using Newtonsoft.Json;
 
 [JsonModel]
 public class Hello
 {
-	[JsonProperty("notifications")]
+	[JsonProperty("Notifications")]
 	public AccountNotice[] Notices { get; set; }
 
-	[JsonProperty("loc")]
 	public string Country { get; set; }
 
-	[JsonProperty("lo")]
+	[JsonProperty(/*Could not decode attribute arguments.*/)]
 	public float Longitude { get; set; }
 
-	[JsonProperty("la")]
+	[JsonProperty(/*Could not decode attribute arguments.*/)]
 	public float Latitude { get; set; }
 
-	[JsonProperty("con")]
 	public string Continent { get; set; }
+
+	[JsonProperty("requiredSystemConfig")]
+	public int RequiredSystemConfig { get; set; }
+
+	public PremiumPassState PremiumPass { get; set; }
 }
 
 
@@ -3264,52 +3273,60 @@ public enum FrameRateCategory
 }
 
 
-using UnityEngine;
-using UnityEngine.UI;
+using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Text;
+using System.Threading.Tasks;
+using Facepunch;
+using Newtonsoft.Json;
 
-public class PerformanceUI : MonoBehaviour
+public static class PremiumPass
 {
-	public static bool ShowFrameTimings = true;
+	[JsonModel]
+	private class VerifyRequest
+	{
+		public ulong[] SteamIds;
+	}
 
-	public static bool ShowBuildInfo = true;
+	[JsonModel]
+	private class VerifyResponse
+	{
+		public Dictionary<string, bool> Results;
+	}
 
-	public static bool ShowRainbow = false;
+	private static string Url(string route)
+	{
+		return Application.Integration.ApiUrl + "public/premiumpass/" + route;
+	}
 
-	public GameObject timingGroup;
-
-	public LayoutElement[] rainbow;
-
-	public Text info;
-
-	public Text fps;
-
-	public Text ms;
-
-	public Text mb;
-
-	public Text gc;
-
-	public Slider mainThreadBar;
-
-	public Slider renderThreadBar;
-
-	public RectTransform renderThreadThreshold;
-
-	public Slider gpuBar;
-
-	public LayoutElement mainThreadWorkFill;
-
-	public LayoutElement mainThreadWaitFill;
-
-	public Text mainThreadTime;
-
-	public Text renderThreadTime;
-
-	public Text gpuTime;
-
-	private Canvas Canvas;
-
-	private float updateTime;
+	public static async Task<HashSet<ulong>> HasPerks(ulong[] steamIds)
+	{
+		string text = JsonConvert.SerializeObject((object)new VerifyRequest
+		{
+			SteamIds = steamIds
+		});
+		HttpResponseMessage response = await WebUtil.HttpClient.PostAsync(Url("verify"), (HttpContent)new StringContent(text, Encoding.UTF8, "application/json"));
+		try
+		{
+			response.EnsureSuccessStatusCode();
+			VerifyResponse verifyResponse = JsonConvert.DeserializeObject<VerifyResponse>(await response.Content.ReadAsStringAsync());
+			HashSet<ulong> hashSet = new HashSet<ulong>();
+			for (int i = 0; i < steamIds.Length; i++)
+			{
+				ulong item = steamIds[i];
+				if (verifyResponse.Results.TryGetValue(item.ToString(), out var value) && value)
+				{
+					hashSet.Add(item);
+				}
+			}
+			return hashSet;
+		}
+		finally
+		{
+			((IDisposable)response)?.Dispose();
+		}
+	}
 }
 
 
@@ -4909,6 +4926,8 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Facepunch;
 using Facepunch.Crypt;
@@ -4918,6 +4937,59 @@ using UnityEngine.Networking;
 
 public static class WebUtil
 {
+	private class DebugOutputHandler : DelegatingHandler
+	{
+		public DebugOutputHandler(HttpMessageHandler innerHandler)
+			: base(innerHandler)
+		{
+		}
+
+		protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+		{
+			bool log = Threading.IsMainThread && (Application.Integration?.DebugOutput ?? false);
+			HttpResponseMessage response = await <>n__0(request, cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+			if (log)
+			{
+				string method = request.Method.Method;
+				long status = (long)response.StatusCode;
+				string url = request.RequestUri.ToString();
+				LogResponse(method, status, url, await ReadText(response.Content).ConfigureAwait(continueOnCapturedContext: false));
+			}
+			return response;
+		}
+
+		private static async Task<string> ReadText(HttpContent content)
+		{
+			object obj;
+			if (content == null)
+			{
+				obj = null;
+			}
+			else
+			{
+				MediaTypeHeaderValue contentType = content.Headers.ContentType;
+				obj = ((contentType != null) ? contentType.MediaType : null);
+			}
+			string text = (string)obj;
+			if (text == null || (!text.StartsWith("text/") && !text.EndsWith("json")))
+			{
+				return "<" + (text ?? "no content") + ">";
+			}
+			return await content.ReadAsStringAsync().ConfigureAwait(continueOnCapturedContext: false);
+		}
+
+		[CompilerGenerated]
+		[DebuggerHidden]
+		private Task<HttpResponseMessage> <>n__0(HttpRequestMessage request, CancellationToken cancellationToken)
+		{
+			return ((DelegatingHandler)this).SendAsync(request, cancellationToken);
+		}
+	}
+
+	private const int MaxLoggedResponseLength = 2000;
+
+	public const string SessionIdHeader = "x-sid";
+
 	public static string[] ValidVideoExtensions;
 
 	public static string[] ValidImageExtensions;
@@ -4929,8 +5001,8 @@ public static class WebUtil
 		//IL_008f: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0094: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00a0: Expected O, but got Unknown
-		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a5: Expected O, but got Unknown
+		//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00aa: Expected O, but got Unknown
 		ValidVideoExtensions = new string[9] { ".dv", ".m4v", ".mov", ".mp4", ".mpg", ".mpeg", ".ogv", ".vp8", ".webm" };
 		ValidImageExtensions = new string[6]
 		{
@@ -4941,15 +5013,41 @@ public static class WebUtil
 			".png",
 			".tga"
 		};
-		HttpClient = new HttpClient((HttpMessageHandler)new HttpClientHandler
+		HttpClient = new HttpClient((HttpMessageHandler)(object)new DebugOutputHandler((HttpMessageHandler)new HttpClientHandler
 		{
 			AutomaticDecompression = (DecompressionMethods.GZip | DecompressionMethods.Deflate)
-		});
-		((HttpHeaders)HttpClient.DefaultRequestHeaders).Add("X-Unity-Version", Application.unityVersion);
-		((HttpHeaders)HttpClient.DefaultRequestHeaders).Add("User-Agent", "UnityPlayer/" + Application.unityVersion + " (HttpClient/1.0)");
+		}));
+		string unityVersion = Application.unityVersion;
+		((HttpHeaders)HttpClient.DefaultRequestHeaders).Add("X-Unity-Version", unityVersion);
+		((HttpHeaders)HttpClient.DefaultRequestHeaders).Add("User-Agent", "UnityPlayer/" + unityVersion + " (HttpClient/1.0)");
 	}
 
-	public static void Get(string url, Action<string> result)
+	public static void AddSessionIdHeader(HttpRequestMessage request)
+	{
+	}
+
+	public static void AddSessionIdHeader(UnityWebRequest request)
+	{
+	}
+
+	private static void LogResponse(UnityWebRequest www)
+	{
+		if (Application.Integration.DebugOutput)
+		{
+			LogResponse(www.method, www.responseCode, www.url, www.downloadHandler.text);
+		}
+	}
+
+	private static void LogResponse(string method, long status, string url, string text)
+	{
+		if (text.Length > 2000)
+		{
+			text = text.Substring(0, 2000) + "...";
+		}
+		Debug.Log((object)$"[{method}] {status} \"{url}\" {text}");
+	}
+
+	public static void Get(string url, Action<string> result, bool sendSessionId = false)
 	{
 		if (url.Contains("https://localhost"))
 		{
@@ -4959,8 +5057,12 @@ public static class WebUtil
 		{
 			Debug.Log((object)("[Get] \"" + url + "\""));
 		}
-		UnityWebRequest www = UnityWebRequest.Get(url);
-		Application.Controller.StartCoroutine(DownloadStringCoroutine(www, result));
+		UnityWebRequest val = UnityWebRequest.Get(url);
+		if (sendSessionId)
+		{
+			AddSessionIdHeader(val);
+		}
+		Application.Controller.StartCoroutine(DownloadStringCoroutine(val, result));
 	}
 
 	private static IEnumerator DownloadStringCoroutine(UnityWebRequest www, Action<string> result)
@@ -4970,6 +5072,7 @@ public static class WebUtil
 		{
 			Debug.LogWarning((object)("Error with download: " + www.error + " (" + www.url + ")"));
 		}
+		LogResponse(www);
 		result(www.downloadHandler.text);
 		www.Dispose();
 	}
@@ -5109,6 +5212,7 @@ public static class WebUtil
 				return;
 			}
 		}
+		LogResponse(www);
 		if (www.isNetworkError)
 		{
 			Debug.LogError((object)("Error with download: " + www.error));
@@ -5154,7 +5258,7 @@ public static class WebUtil
 		}
 	}
 
-	internal static async Task<string> PostAsync(string url, Dictionary<string, string> data)
+	internal static async Task<string> PostAsync(string url, Dictionary<string, string> data, bool sendSessionId = false)
 	{
 		if (url.Contains("https://localhost"))
 		{
@@ -5173,6 +5277,10 @@ public static class WebUtil
 		UnityWebRequest request = UnityWebRequest.Post(url, val);
 		try
 		{
+			if (sendSessionId)
+			{
+				AddSessionIdHeader(request);
+			}
 			request.SendWebRequest();
 			while (!request.isDone)
 			{
@@ -5182,6 +5290,7 @@ public static class WebUtil
 				}
 				await Task.Delay(10);
 			}
+			LogResponse(request);
 			if (request.isNetworkError || request.isHttpError)
 			{
 				return $"error [{request.isNetworkError}|{request.isHttpError}|{request.responseCode}|{request.downloadHandler.text}]";
@@ -5228,6 +5337,7 @@ public static class WebUtil
 			}
 			await Task.Delay(10);
 		}
+		LogResponse(www);
 		if (www.isNetworkError)
 		{
 			Debug.LogError((object)("Error with download: " + www.error));
@@ -5249,11 +5359,11 @@ public static class WebUtil
 		{
 			if (www.error != null)
 			{
-				Debug.LogWarning((object)("[Post] Error: \"" + www.error + "\" - \"" + www.text + "\" "));
+				Debug.LogWarning((object)("[Post] \"" + www.url + "\" Error: \"" + www.error + "\" - \"" + www.text + "\" "));
 			}
 			else
 			{
-				Debug.Log((object)("[Post] Response: \"" + www.text + "\""));
+				Debug.Log((object)("[Post] \"" + www.url + "\" Response: \"" + www.text + "\""));
 			}
 		}
 		www.Dispose();
@@ -5871,6 +5981,8 @@ public class Manifest
 
 	public StoreOverrides StoreContent;
 
+	public PremiumPassInfo PremiumPass;
+
 	public JObject Metadata;
 
 	internal static Facepunch.Models.Manifest FromJson(string text)
@@ -5903,6 +6015,112 @@ public struct PlayerInfo
 	public string Name { get; set; }
 
 	public string Id { get; set; }
+}
+
+
+using System;
+using System.Collections.Generic;
+using Facepunch.Models;
+
+[JsonModel]
+public class PremiumPassInfo
+{
+	[JsonModel]
+	public class PlanInfo
+	{
+		public string Plan;
+
+		public int Cycles;
+
+		public Dictionary<string, int> Prices;
+	}
+
+	[JsonModel]
+	public class ItemInfo
+	{
+		public int ItemDefinitionId;
+
+		public int Quantity;
+	}
+
+	public bool SalesOpen;
+
+	public string CycleName;
+
+	public DateTime? NextBillingUtc;
+
+	public PlanInfo[] Plans;
+
+	public ItemInfo[] Items;
+
+	public string BrandingImageUrl;
+
+	public string AccentColor;
+
+	public string StoreTileCoverImageUrl;
+
+	public string StoreTilePortraitImageUrl;
+
+	public string StoreTileSquareImageUrl;
+
+	public string StoreTileVideoUrl;
+}
+
+
+using System;
+
+[JsonModel]
+public class PremiumPassState
+{
+	public const string Active = "Active";
+
+	public const string PastDue = "PastDue";
+
+	public const string Canceled = "Canceled";
+
+	public string State;
+
+	public string Plan;
+
+	public int PaidCyclesRemaining;
+
+	public DateTime? StartUtc;
+
+	public DateTime? CancelUtc;
+
+	public DateTime? NextRenewalUtc;
+
+	public DateTime? PerksExpireUtc;
+
+	public int[] UnredeemedCycleIds;
+
+	public bool HasPerks
+	{
+		get
+		{
+			if (State == "Active" || State == "Canceled")
+			{
+				return !(PerksExpireUtc <= DateTime.UtcNow);
+			}
+			return false;
+		}
+	}
+
+	public bool BlocksSubscribing
+	{
+		get
+		{
+			if (!(State == "Active") && !(State == "PastDue"))
+			{
+				if (State == "Canceled")
+				{
+					return PaidCyclesRemaining > 0;
+				}
+				return false;
+			}
+			return true;
+		}
+	}
 }
 
 
@@ -6540,6 +6758,22 @@ public struct Environment
 }
 
 
+[JsonModel]
+private class VerifyRequest
+{
+	public ulong[] SteamIds;
+}
+
+
+using System.Collections.Generic;
+
+[JsonModel]
+private class VerifyResponse
+{
+	public Dictionary<string, bool> Results;
+}
+
+
 using System;
 
 [Serializable]
@@ -6548,6 +6782,63 @@ public struct Container
 	public float Weight;
 
 	public string Object;
+}
+
+
+using System.Diagnostics;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+private class DebugOutputHandler : DelegatingHandler
+{
+	public DebugOutputHandler(HttpMessageHandler innerHandler)
+		: base(innerHandler)
+	{
+	}
+
+	protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+	{
+		bool log = Threading.IsMainThread && (Application.Integration?.DebugOutput ?? false);
+		HttpResponseMessage response = await <>n__0(request, cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+		if (log)
+		{
+			string method = request.Method.Method;
+			long status = (long)response.StatusCode;
+			string url = request.RequestUri.ToString();
+			LogResponse(method, status, url, await ReadText(response.Content).ConfigureAwait(continueOnCapturedContext: false));
+		}
+		return response;
+	}
+
+	private static async Task<string> ReadText(HttpContent content)
+	{
+		object obj;
+		if (content == null)
+		{
+			obj = null;
+		}
+		else
+		{
+			MediaTypeHeaderValue contentType = content.Headers.ContentType;
+			obj = ((contentType != null) ? contentType.MediaType : null);
+		}
+		string text = (string)obj;
+		if (text == null || (!text.StartsWith("text/") && !text.EndsWith("json")))
+		{
+			return "<" + (text ?? "no content") + ">";
+		}
+		return await content.ReadAsStringAsync().ConfigureAwait(continueOnCapturedContext: false);
+	}
+
+	[CompilerGenerated]
+	[DebuggerHidden]
+	private Task<HttpResponseMessage> <>n__0(HttpRequestMessage request, CancellationToken cancellationToken)
+	{
+		return ((DelegatingHandler)this).SendAsync(request, cancellationToken);
+	}
 }
 
 
@@ -6714,6 +7005,28 @@ public class ServerDesc
 	public string Address;
 
 	public int Port;
+}
+
+
+using System.Collections.Generic;
+
+[JsonModel]
+public class PlanInfo
+{
+	public string Plan;
+
+	public int Cycles;
+
+	public Dictionary<string, int> Prices;
+}
+
+
+[JsonModel]
+public class ItemInfo
+{
+	public int ItemDefinitionId;
+
+	public int Quantity;
 }
 
 

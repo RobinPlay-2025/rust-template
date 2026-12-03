@@ -190,8 +190,8 @@ public class WorkshopSkin : MonoBehaviour
 			failureCallback?.Invoke();
 			return;
 		}
-		WorkshopSkin workshopSkin = gameobj.GetComponent<WorkshopSkin>();
-		if ((Object)(object)workshopSkin == (Object)null)
+		WorkshopSkin workshopSkin = default(WorkshopSkin);
+		if (!gameobj.TryGetComponent<WorkshopSkin>(ref workshopSkin))
 		{
 			workshopSkin = gameobj.AddComponent<WorkshopSkin>();
 		}
@@ -200,10 +200,12 @@ public class WorkshopSkin : MonoBehaviour
 
 	public static void Reset(GameObject gameobj)
 	{
-		WorkshopSkin component = gameobj.GetComponent<WorkshopSkin>();
-		if ((Object)(object)component != (Object)null)
+		WorkshopSkin workshopSkin = default(WorkshopSkin);
+		if (gameobj.TryGetComponent<WorkshopSkin>(ref workshopSkin))
 		{
-			component.UpdateSkinReference(null, 0uL);
+			workshopSkin.DequeueSkinRefresh(workshopSkin.RequestedWorkshopID);
+			workshopSkin.RequestedWorkshopID = 0uL;
+			workshopSkin.UpdateSkinReference(null, 0uL);
 		}
 		MaterialReplacement.Reset(gameobj);
 	}
@@ -695,7 +697,7 @@ public class Skin
 				if (request.isDone && !request.isHttpError && !request.isNetworkError)
 				{
 					Texture2D content = DownloadHandlerTexture.GetContent(request);
-					sprite = Sprite.Create(content, new Rect(0f, 0f, 512f, 512f), Vector2.zero, 100f, 0u, (SpriteMeshType)0);
+					sprite = Sprite.Create(content, new Rect(0f, 0f, (float)((Texture)content).width, (float)((Texture)content).height), Vector2.zero, 100f, 0u, (SpriteMeshType)0);
 				}
 				request.Dispose();
 			}
@@ -708,7 +710,7 @@ public class Skin
 				AsyncTextureLoad request2 = new AsyncTextureLoad(iconName, false, false, true, false, true);
 				yield return request2;
 				Texture2D texture = request2.texture;
-				sprite = Sprite.Create(texture, new Rect(0f, 0f, 512f, 512f), Vector2.zero, 100f, 0u, (SpriteMeshType)0);
+				sprite = Sprite.Create(texture, new Rect(0f, 0f, (float)((Texture)texture).width, (float)((Texture)texture).height), Vector2.zero, 100f, 0u, (SpriteMeshType)0);
 			}
 		}
 		if ((Object)(object)sprite != (Object)null)
@@ -988,7 +990,7 @@ public class Skin
 
 	public static void Apply(GameObject obj, Skinnable skinnable, Material[] Materials)
 	{
-		if (Materials != null && !((Object)(object)obj == (Object)null))
+		if (Materials != null && Materials.Length != 0 && !((Object)(object)obj == (Object)null))
 		{
 			MaterialReplacement.ReplaceRecursive(obj, skinnable.SourceMaterials, Materials);
 		}
@@ -1126,6 +1128,8 @@ public class ApprovedSkinInfo
 
 	public bool IsTwitchDrop { get; private set; }
 
+	public ApprovedBundleInfo Bundle { get; internal set; }
+
 	public ApprovedSkinInfo(ulong WorkshopdId, string Name, string Desc, string ItemName)
 	{
 		this.WorkshopdId = WorkshopdId;
@@ -1190,8 +1194,13 @@ public class ApprovedSkinInfo
 
 	public static implicit operator ItemSchema.Item(ApprovedSkinInfo o)
 	{
-		//IL_01c0: Unknown result type (might be due to invalid IL or missing references)
+		return ToSchemaItem(o, "");
+	}
+
+	public static ItemSchema.Item ToSchemaItem(ApprovedSkinInfo o, string projectRoot)
+	{
 		//IL_01c5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ca: Unknown result type (might be due to invalid IL or missing references)
 		ItemSchema.Item item = new ItemSchema.Item();
 		Category category = o.Skinnable.Category;
 		string text = "cat.none;";
@@ -1214,21 +1223,26 @@ public class ApprovedSkinInfo
 		{
 			category = Category.Misc;
 		}
-		if (!o.AllowInCrates)
+		if (!o.AllowInCrates || o.Bundle != null)
 		{
 			text += "nocrate;";
 		}
 		string text2 = (string.IsNullOrEmpty(o.Skinnable.ItemName) ? "item.none;" : ("item." + o.Skinnable.ItemName.ToLower() + ";"));
 		string text3 = (o.IsLimitedTimeOffer ? "time.limited;" : "time.general;");
+		if (o.Bundle != null)
+		{
+			text3 = "bundleonly;";
+		}
 		string text4 = (o.IsTwitchDrop ? "twitchdrop;" : "");
 		if (string.IsNullOrEmpty(o.Skinnable.ItemName))
 		{
 			throw new Exception("Item Type Has No ItemName: " + o.Skinnable.Name);
 		}
 		string text5 = "5";
-		if (File.Exists("Prerequisites/SteamInventory/Icons/" + o.InventoryId + ".png"))
+		string path = Path.Combine(projectRoot, "Prerequisites/SteamInventory/Icons/" + o.InventoryId + ".png");
+		if (File.Exists(path))
 		{
-			byte[] array = File.ReadAllBytes("Prerequisites/SteamInventory/Icons/" + o.InventoryId + ".png");
+			byte[] array = File.ReadAllBytes(path);
 			CRC32 val = new CRC32();
 			val.SlurpBlock(array, 0, array.Length);
 			text5 = ((uint)val.Crc32Result).ToString();
@@ -1252,7 +1266,75 @@ public class ApprovedSkinInfo
 		item.workshopdownload = ((o.WorkshopdId != 0) ? o.WorkshopdId.ToString() : null);
 		item.workshopid = item.workshopdownload;
 		item.store_tags = (text + text3 + "subcat." + text6 + ";" + text2 + text4).TrimEnd(';');
+		if (o.Bundle != null)
+		{
+			item.store_hidden = true;
+			if (o.Bundle.Price == Price.NotForSale)
+			{
+				item.price_category = null;
+			}
+		}
 		return item;
+	}
+}
+
+
+using System;
+using Rust.Workshop;
+
+public class ApprovedBundleInfo
+{
+	public ulong InventoryId { get; private set; }
+
+	public string Name { get; private set; }
+
+	public string Desc { get; private set; }
+
+	public Price Price { get; private set; }
+
+	public ulong[] Contents { get; private set; } = Array.Empty<ulong>();
+
+	public string[] StoreImages { get; private set; } = Array.Empty<string>();
+
+	public string StoreSubtitle { get; private set; }
+
+	public ulong[] FlippedIconSkins { get; private set; } = Array.Empty<ulong>();
+
+	public ApprovedBundleInfo(ulong inventoryId, string name, string desc)
+	{
+		InventoryId = inventoryId;
+		Name = name;
+		Desc = desc;
+	}
+
+	public ApprovedBundleInfo Contains(params ulong[] inventoryIds)
+	{
+		Contents = inventoryIds;
+		return this;
+	}
+
+	public ApprovedBundleInfo Images(params string[] urls)
+	{
+		StoreImages = urls;
+		return this;
+	}
+
+	public ApprovedBundleInfo Subtitle(string subtitle)
+	{
+		StoreSubtitle = subtitle;
+		return this;
+	}
+
+	public ApprovedBundleInfo FlipIcon(params ulong[] inventoryIds)
+	{
+		FlippedIconSkins = inventoryIds;
+		return this;
+	}
+
+	public ApprovedBundleInfo Store(Price price)
+	{
+		Price = price;
+		return this;
 	}
 }
 
@@ -1289,6 +1371,9 @@ public class ItemSchema
 
 		public string bundle;
 
+		[JsonProperty(/*Could not decode attribute arguments.*/)]
+		public bool? use_bundle_price;
+
 		public string description;
 
 		public string workshopid;
@@ -1297,13 +1382,24 @@ public class ItemSchema
 
 		public string tags;
 
+		public string tag_generators;
+
+		public string tag_generator_name;
+
+		public string tag_generator_values;
+
 		public string store_tags;
 
 		public string store_images;
 
+		public string store_subtitle;
+
 		public string exchange;
 
 		public bool store_hidden;
+
+		[JsonProperty(/*Could not decode attribute arguments.*/)]
+		public bool? game_only;
 
 		public string background_color;
 
@@ -1879,18 +1975,57 @@ public class WorkshopItemEditor : SingletonComponent<WorkshopItemEditor>
 		return true;
 	}
 
-	public void FocusCameraOnPrefab(float addedDistance = 0f)
+	public void FocusCameraOnPrefab()
 	{
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
 		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
+		if (!TryApplySavedCamera())
+		{
+			Vector3 val = default(Vector3);
+			((Vector3)(ref val))..ctor(0.3f, 0.5f, 1f);
+			CameraEx.FocusOnRenderer(Camera.main, Prefab, val, Vector3.up, -1, 0f);
+		}
+	}
+
+	public bool TryApplySavedCamera()
+	{
+		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0058: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
+		if (Skinnable.WorkshopCameraPosition == Vector3.zero && Skinnable.WorkshopCameraRotation == Vector3.zero)
+		{
+			return false;
+		}
+		Transform transform = ItemSpawnPositionAnchor.transform;
+		((Component)Camera.main).transform.SetPositionAndRotation(transform.TransformPoint(Skinnable.WorkshopCameraPosition), transform.rotation * Quaternion.Euler(Skinnable.WorkshopCameraRotation));
+		return true;
+	}
+
+	public void CaptureCamera()
+	{
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
-		float workshopDefaultZoom = Skinnable.WorkshopDefaultZoom;
-		Vector3 val = Quaternion.Euler(Skinnable.WorkshopDefaultRotationOffset) * new Vector3(0.3f, 0.5f, 1f);
-		CameraEx.FocusOnRenderer(Camera.main, Prefab, val, Vector3.up, -1, workshopDefaultZoom + addedDistance);
+		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0045: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
+		Transform transform = ItemSpawnPositionAnchor.transform;
+		Transform transform2 = ((Component)Camera.main).transform;
+		Skinnable.WorkshopCameraPosition = transform.InverseTransformPoint(transform2.position);
+		Skinnable skinnable = Skinnable;
+		Quaternion val = Quaternion.Inverse(transform.rotation) * transform2.rotation;
+		skinnable.WorkshopCameraRotation = ((Quaternion)(ref val)).eulerAngles;
 	}
 
 	private GameObject LoadForPreview(string entityPrefabName, bool preprocess = true)
@@ -2067,14 +2202,13 @@ public class WorkshopItemEditor : SingletonComponent<WorkshopItemEditor>
 
 	private void InitPlayerPreview(ulong playerid, bool focus, bool invisible = false)
 	{
-		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
 		playerSeed = playerid;
 		GameObject val = Global.CreatePrefab(SkinnableEntityPrefabName);
 		((Behaviour)val.AddComponent<DepthOfFieldFocusPoint>()).enabled = dofToggled;
 		val.SetActive(true);
 		Skin.Skinnable = Skinnable;
 		Skin.Apply(val);
-		((Component)this).GetComponent<WorkshopPlayerPreview>().Setup(val, playerid, focus, Skinnable.Category != Category.Weapon && Skinnable.Category != Category.Misc && Skinnable.Category != Category.Deployable, Skinnable.WorkshopDefaultZoom, Skinnable.WorkshopDefaultRotationOffset, invisible);
+		((Component)this).GetComponent<WorkshopPlayerPreview>().Setup(val, playerid, focus, Skinnable.Category != Category.Weapon && Skinnable.Category != Category.Misc && Skinnable.Category != Category.Deployable, invisible);
 	}
 
 	public static float GetRandomFloatBasedOnUserID(ulong steamid, ulong seed)
@@ -2116,7 +2250,7 @@ public class WorkshopItemEditor : SingletonComponent<WorkshopItemEditor>
 
 	private IEnumerator DoDownloadModel()
 	{
-		yield return ((MonoBehaviour)this).StartCoroutine(FileDialog.Save((string)null, ".obj", "download_file", "", true, Skinnable.ItemName, false));
+		yield return ((MonoBehaviour)this).StartCoroutine(FileDialog.Save((string)null, ".obj", "download_file", "", true, Skinnable.ItemName.Replace('.', '-'), false));
 		if (string.IsNullOrEmpty(FileDialog.result))
 		{
 			yield break;
@@ -3359,13 +3493,12 @@ internal class WorkshopPlayerPreview : MonoBehaviour
 
 	protected WorkshopInterface Interface => ((Component)this).GetComponentInParent<WorkshopInterface>();
 
-	public void Setup(GameObject ClothingPrefab, ulong id, bool focus, bool IsClothing, float additionalZoom = 0f, Vector3 rotationOffset = default(Vector3), bool invisible = false)
+	public void Setup(GameObject ClothingPrefab, ulong id, bool focus, bool IsClothing, bool invisible = false)
 	{
 		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0082: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b4: Unknown result type (might be due to invalid IL or missing references)
 		Cleanup();
 		Instance = Global.CreatePrefab("assets/prefabs/player/player_model.prefab");
 		Instance.transform.position = Vector3.zero;
@@ -3377,31 +3510,19 @@ internal class WorkshopPlayerPreview : MonoBehaviour
 		Instance.transform.rotation = SingletonComponent<WorkshopItemEditor>.Instance.ItemSpawnPositionAnchor.transform.rotation;
 		if (focus)
 		{
-			FocusCameraOnPreview(additionalZoom, rotationOffset);
+			FocusCameraOnPreview();
 		}
 	}
 
-	public static void FocusCameraOnPreview(float additionalZoom = 0f, Vector3 rotationOffset = default(Vector3))
+	public static void FocusCameraOnPreview()
 	{
-		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
 		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
 		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-		if (!((Object)(object)Instance == (Object)null))
+		if (!((Object)(object)Instance == (Object)null) && !SingletonComponent<WorkshopItemEditor>.Instance.TryApplySavedCamera())
 		{
 			Vector3 val = default(Vector3);
 			((Vector3)(ref val))..ctor(0.3f, 0.1f, 1f);
-			if (rotationOffset != default(Vector3))
-			{
-				val = Quaternion.Euler(rotationOffset) * val;
-			}
-			CameraEx.FocusOnRenderer(Camera.main, Instance, val, Vector3.up, -1, additionalZoom);
+			CameraEx.FocusOnRenderer(Camera.main, Instance, val, Vector3.up, -1, 0f);
 		}
 	}
 
@@ -3923,6 +4044,9 @@ public class Item
 
 	public string bundle;
 
+	[JsonProperty(/*Could not decode attribute arguments.*/)]
+	public bool? use_bundle_price;
+
 	public string description;
 
 	public string workshopid;
@@ -3931,13 +4055,24 @@ public class Item
 
 	public string tags;
 
+	public string tag_generators;
+
+	public string tag_generator_name;
+
+	public string tag_generator_values;
+
 	public string store_tags;
 
 	public string store_images;
 
+	public string store_subtitle;
+
 	public string exchange;
 
 	public bool store_hidden;
+
+	[JsonProperty(/*Could not decode attribute arguments.*/)]
+	public bool? game_only;
 
 	public string background_color;
 

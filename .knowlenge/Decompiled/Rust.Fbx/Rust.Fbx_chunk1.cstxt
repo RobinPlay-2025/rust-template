@@ -1225,6 +1225,80 @@ public static class FbxClipBuilder
 		return true;
 	}
 
+	public static bool TryBuildPose(FbxScene scene, FbxTake take, ICollection<string> targetBones, Options options, out FbxPoseClip pose, out string error)
+	{
+		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0058: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0185: Unknown result type (might be due to invalid IL or missing references)
+		//IL_018a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0173: Unknown result type (might be due to invalid IL or missing references)
+		//IL_018f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ae: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01d7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01dc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01c5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01e1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01e5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01e7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01e9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01eb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01fd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0201: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0203: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0204: Unknown result type (might be due to invalid IL or missing references)
+		pose = null;
+		if (options == null)
+		{
+			options = new Options();
+		}
+		if (!FbxSampling.TryCreateGrid(scene, take, options.FirstFrame, options.LastFrame, options.MaxFrameRate, out var grid, out error))
+		{
+			return false;
+		}
+		float positionScale = (options.ApplyUnitScaleFactor ? (options.PositionScale * scene.UnitScaleFactor) : options.PositionScale);
+		Matrix4x4 mirror = Matrix4x4.Scale(options.MirrorAxis);
+		List<FbxModel> list = new List<FbxModel>();
+		foreach (FbxModel model in scene.Models)
+		{
+			if (model.IsAnimated && targetBones.Contains(model.Name))
+			{
+				list.Add(model);
+			}
+		}
+		if (list.Count == 0)
+		{
+			error = "FBX animates none of the target skeleton's bones.";
+			return false;
+		}
+		string[] array = new string[list.Count];
+		bool[] array2 = new bool[list.Count];
+		for (int i = 0; i < list.Count; i++)
+		{
+			array[i] = list[i].Name;
+			array2[i] = list[i].Translation != null && list[i].Translation.HasAnyCurve;
+		}
+		pose = new FbxPoseClip(array, array2, grid.KeyCount, grid.FrameRate);
+		for (int j = 0; j < list.Count; j++)
+		{
+			FbxModel fbxModel = list[j];
+			for (int k = 0; k < grid.KeyCount; k++)
+			{
+				long tick = grid.TickAt(k);
+				Vector3 rotationEuler = ((fbxModel.Rotation != null) ? fbxModel.Rotation.Evaluate(tick, fbxModel.LclRotation) : fbxModel.LclRotation);
+				Vector3 translation = ((fbxModel.Translation != null) ? fbxModel.Translation.Evaluate(tick, fbxModel.LclTranslation) : fbxModel.LclTranslation);
+				Vector3 scaling = ((fbxModel.Scaling != null) ? fbxModel.Scaling.Evaluate(tick, fbxModel.LclScaling) : fbxModel.LclScaling);
+				FbxTransform.UnityPositionAndScale(fbxModel, translation, rotationEuler, scaling, mirror, positionScale, out var position, out var _);
+				pose.SetKey(j, k, position, FbxTransform.UnityRotation(fbxModel, rotationEuler, mirror));
+			}
+		}
+		pose.EnsureContinuity();
+		return true;
+	}
+
 	private static void BuildModelCurves(AnimationClip clip, FbxModel model, long rootId, float[] times, FbxSampleGrid grid, Matrix4x4 mirror, float positionScale, IReadOnlyDictionary<string, Quaternion> bindRotations)
 	{
 		//IL_00b1: Unknown result type (might be due to invalid IL or missing references)
@@ -1403,20 +1477,6 @@ public static class FbxCurves
 		return array;
 	}
 
-	public static void FillLinearKeys(float[] times, float[] values, int offset, int stride, Keyframe[] keys)
-	{
-		//IL_005f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0064: Unknown result type (might be due to invalid IL or missing references)
-		int num = times.Length;
-		for (int i = 0; i < num; i++)
-		{
-			float num2 = values[i * stride + offset];
-			float num3 = ((i > 0) ? ((num2 - values[(i - 1) * stride + offset]) / (times[i] - times[i - 1])) : 0f);
-			float num4 = ((i < num - 1) ? ((values[(i + 1) * stride + offset] - num2) / (times[i + 1] - times[i])) : 0f);
-			keys[i] = new Keyframe(times[i], num2, num3, num4);
-		}
-	}
-
 	public static void SetTransformCurve(AnimationClip clip, string path, string property, Keyframe[] keys, bool smooth)
 	{
 		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
@@ -1434,16 +1494,6 @@ public static class FbxCurves
 			}
 		}
 		clip.SetCurve(path, typeof(Transform), property, val);
-	}
-
-	public static void SetAnimatorCurve(AnimationClip clip, string property, Keyframe[] keys)
-	{
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0020: Expected O, but got Unknown
-		if (keys != null)
-		{
-			clip.SetCurve(string.Empty, typeof(Animator), property, new AnimationCurve(keys));
-		}
 	}
 }
 
@@ -1875,6 +1925,7 @@ public sealed class FbxDocument
 
 
 using System;
+using System.Collections.Generic;
 using Rust.Fbx;
 using UnityEngine;
 
@@ -1893,90 +1944,60 @@ public static class FbxHumanoidClipBuilder
 		public int LastFrame = -1;
 
 		public float MaxFrameRate;
-
-		public bool RequireHumanMotion = true;
 	}
 
-	public static bool TryBuildRange(FbxScene scene, FbxTake take, int firstFrame, int lastFrame, Options options, out AnimationClip clip, out string error)
+	public static bool TryBuildForTarget(FbxScene scene, FbxTake take, GameObject targetPrefab, HumanDescription targetDescription, Options options, out FbxPoseClip pose, out string error)
 	{
-		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0032: Unknown result type (might be due to invalid IL or missing references)
-		if (options == null)
-		{
-			options = new Options();
-		}
-		Options options2 = new Options
-		{
-			PositionScale = options.PositionScale,
-			ApplyUnitScaleFactor = options.ApplyUnitScaleFactor,
-			MirrorAxis = options.MirrorAxis,
-			MaxFrameRate = options.MaxFrameRate,
-			RequireHumanMotion = options.RequireHumanMotion,
-			FirstFrame = firstFrame,
-			LastFrame = lastFrame
-		};
-		return TryBuild(scene, take, options2, out clip, out error);
-	}
-
-	public static bool TryBuildForTarget(FbxScene scene, FbxTake take, GameObject targetPrefab, Avatar targetAvatar, Options options, out AnimationClip clip, out string error)
-	{
-		FbxRootMotion rootMotion;
-		return TryBuildForTarget(scene, take, targetPrefab, targetAvatar, options, out clip, out rootMotion, out error);
-	}
-
-	public static bool TryBuildForTarget(FbxScene scene, FbxTake take, GameObject targetPrefab, Avatar targetAvatar, Options options, out AnimationClip clip, out FbxRootMotion rootMotion, out string error)
-	{
-		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00aa: Expected O, but got Unknown
-		//IL_00d7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00de: Expected O, but got Unknown
-		//IL_015f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0164: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0172: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0207: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0196: Unknown result type (might be due to invalid IL or missing references)
-		//IL_019b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ab: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0268: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0285: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0271: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03a0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03a5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_028e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02b4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02b6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02ce: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02d7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02d9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02ea: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02f4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0300: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0305: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0311: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0316: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0064: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a9: Expected O, but got Unknown
+		//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00dd: Expected O, but got Unknown
+		//IL_0162: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0167: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0170: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0175: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0199: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01a9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ae: Unknown result type (might be due to invalid IL or missing references)
+		//IL_025a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02bb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02bd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02c9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02cb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02da: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02dc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02e6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02f2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02f7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02fd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02ff: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0318: Unknown result type (might be due to invalid IL or missing references)
 		//IL_031d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0322: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0338: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0321: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0325: Unknown result type (might be due to invalid IL or missing references)
+		//IL_032a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_032c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0331: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0336: Unknown result type (might be due to invalid IL or missing references)
 		//IL_033a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0357: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0359: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03e6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_033f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0399: Unknown result type (might be due to invalid IL or missing references)
+		//IL_039e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_035e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_036c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_03df: Unknown result type (might be due to invalid IL or missing references)
+		//IL_03e8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_03ed: Unknown result type (might be due to invalid IL or missing references)
 		//IL_03ef: Unknown result type (might be due to invalid IL or missing references)
 		//IL_03f4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03f6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03fb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0400: Unknown result type (might be due to invalid IL or missing references)
-		//IL_036d: Unknown result type (might be due to invalid IL or missing references)
-		rootMotion = null;
-		clip = null;
+		//IL_03f9: Unknown result type (might be due to invalid IL or missing references)
+		pose = null;
 		error = null;
 		if (options == null)
 		{
@@ -1994,9 +2015,10 @@ public static class FbxHumanoidClipBuilder
 		}
 		FbxHumanoidTarget target = null;
 		HumanPoseHandler val = null;
+		HumanPoseHandler val2 = null;
 		try
 		{
-			if (!FbxHumanoidTarget.TryCreate(targetPrefab, targetAvatar, out target, out error))
+			if (!FbxHumanoidTarget.TryCreate(targetPrefab, targetDescription, out target, out error))
 			{
 				return false;
 			}
@@ -2009,7 +2031,6 @@ public static class FbxHumanoidClipBuilder
 				error = "HumanPoseHandler rejected the target rig: " + ex.Message;
 				return false;
 			}
-			HumanPoseHandler val2;
 			try
 			{
 				val2 = new HumanPoseHandler(rig.Avatar, rig.Root);
@@ -2022,10 +2043,10 @@ public static class FbxHumanoidClipBuilder
 			rig.ApplyRest();
 			if (!rig.TryGetBoneTransform((HumanBodyBones)0, out var transform))
 			{
-				val2.Dispose();
 				error = "Source rig has no Hips bone.";
 				return false;
 			}
+			target.TryGetBone((HumanBodyBones)0, out var transform2);
 			float legScale = LegScale(rig, target, transform, (HumanBodyBones)5);
 			float legScale2 = LegScale(rig, target, transform, (HumanBodyBones)6);
 			int num = 55;
@@ -2035,83 +2056,70 @@ public static class FbxHumanoidClipBuilder
 			{
 				array[i] = Quaternion.identity;
 				array2[i] = Quaternion.identity;
-				if (rig.TryGetBoneTransform((HumanBodyBones)i, out var transform2) && target.TryGetBone((HumanBodyBones)i, out var transform3))
+				if (rig.TryGetBoneTransform((HumanBodyBones)i, out var transform3) && target.TryGetBone((HumanBodyBones)i, out var transform4))
 				{
-					array[i] = transform2.rotation;
-					array2[i] = transform3.rotation;
+					array[i] = transform3.rotation;
+					array2[i] = transform4.rotation;
 				}
 			}
 			int keyCount = grid.KeyCount;
-			int muscleCount = HumanTrait.MuscleCount;
 			float[] times = grid.BuildTimes();
-			float[] array3 = new float[keyCount * 3];
-			Quaternion[] array4 = (Quaternion[])(object)new Quaternion[keyCount];
-			float[] array5 = new float[keyCount * muscleCount];
-			Vector3[] array6 = (Vector3[])(object)new Vector3[keyCount];
-			float[] array7 = new float[keyCount];
-			HumanPose val3 = default(HumanPose);
-			try
+			Vector3[] array3 = (Vector3[])(object)new Vector3[keyCount];
+			float[] array4 = new float[keyCount];
+			List<Transform> transforms = target.Transforms;
+			string[] array5 = new string[transforms.Count];
+			bool[] array6 = new bool[transforms.Count];
+			for (int j = 0; j < transforms.Count; j++)
 			{
-				for (int j = 0; j < keyCount; j++)
+				array5[j] = ((Object)transforms[j]).name;
+				array6[j] = (Object)(object)transforms[j] == (Object)(object)transform2;
+			}
+			pose = new FbxPoseClip(array5, array6, keyCount, grid.FrameRate);
+			HumanPose val3 = default(HumanPose);
+			for (int k = 0; k < keyCount; k++)
+			{
+				rig.ApplyTick(grid.TickAt(k));
+				val2.GetHumanPose(ref val3);
+				val.SetHumanPose(ref val3);
+				SolveLeg(rig, target, transform, legScale, array, array2, (HumanBodyBones)1, (HumanBodyBones)3, (HumanBodyBones)5, (HumanBodyBones)19);
+				SolveLeg(rig, target, transform, legScale2, array, array2, (HumanBodyBones)2, (HumanBodyBones)4, (HumanBodyBones)6, (HumanBodyBones)20);
+				val.GetHumanPose(ref val3);
+				float num2 = HorizontalYaw(val3.bodyRotation);
+				Vector3 val4 = (array3[k] = new Vector3(val3.bodyPosition.x, 0f, val3.bodyPosition.z) * target.HumanScale);
+				array4[k] = num2;
+				Quaternion val5 = Quaternion.Euler(0f, 0f - num2, 0f);
+				transform2.SetPositionAndRotation(val5 * (transform2.position - val4), val5 * transform2.rotation);
+				for (int l = 0; l < transforms.Count; l++)
 				{
-					rig.ApplyTick(grid.TickAt(j));
-					val2.GetHumanPose(ref val3);
-					val.SetHumanPose(ref val3);
-					SolveLeg(rig, target, transform, legScale, array, array2, (HumanBodyBones)1, (HumanBodyBones)3, (HumanBodyBones)5, (HumanBodyBones)19);
-					SolveLeg(rig, target, transform, legScale2, array, array2, (HumanBodyBones)2, (HumanBodyBones)4, (HumanBodyBones)6, (HumanBodyBones)20);
-					val.GetHumanPose(ref val3);
-					if (val3.muscles == null || val3.muscles.Length != muscleCount)
-					{
-						error = $"HumanPose returned {((val3.muscles != null) ? val3.muscles.Length : 0)} muscles, expected {muscleCount}.";
-						return false;
-					}
-					float num2 = HorizontalYaw(val3.bodyRotation);
-					Quaternion val4 = Quaternion.Euler(0f, num2, 0f);
-					array6[j] = new Vector3(val3.bodyPosition.x, 0f, val3.bodyPosition.z) * target.HumanScale;
-					array7[j] = num2;
-					Quaternion val5 = Quaternion.Inverse(val4) * val3.bodyRotation;
-					array3[j * 3] = 0f;
-					array3[j * 3 + 1] = val3.bodyPosition.y;
-					array3[j * 3 + 2] = 0f;
-					array4[j] = val5;
-					for (int k = 0; k < muscleCount; k++)
-					{
-						array5[j * muscleCount + k] = val3.muscles[k];
-					}
+					pose.SetKey(l, k, transforms[l].localPosition, transforms[l].localRotation);
 				}
 			}
-			finally
-			{
-				val2.Dispose();
-			}
-			Vector3 val6 = array6[0];
-			float num3 = array7[0];
+			Vector3 val6 = array3[0];
+			float num3 = array4[0];
 			float num4 = num3;
 			float num5 = 0f;
-			for (int l = 0; l < keyCount; l++)
+			for (int m = 0; m < keyCount; m++)
 			{
-				num5 += Mathf.DeltaAngle(num4, array7[l]);
-				num4 = array7[l];
-				array6[l] = Quaternion.Euler(0f, 0f - num3, 0f) * (array6[l] - val6);
-				array7[l] = num5;
+				num5 += Mathf.DeltaAngle(num4, array4[m]);
+				num4 = array4[m];
+				array3[m] = Quaternion.Euler(0f, 0f - num3, 0f) * (array3[m] - val6);
+				array4[m] = num5;
 			}
-			rootMotion = new FbxRootMotion
+			pose.RootMotion = new FbxRootMotion
 			{
 				Times = times,
-				Positions = array6,
-				Yaws = array7
+				Positions = array3,
+				Yaws = array4
 			};
-			clip = BuildClip(grid, times, array3, array4, array5, muscleCount, keyCount);
-			if (options.RequireHumanMotion && !clip.humanMotion)
-			{
-				error = "AnimationClip did not register as humanMotion after writing muscle curves.";
-				DestroyClip(ref clip);
-				return false;
-			}
+			pose.EnsureContinuity();
 			return true;
 		}
 		finally
 		{
+			if (val2 != null)
+			{
+				val2.Dispose();
+			}
 			if (val != null)
 			{
 				val.Dispose();
@@ -2278,151 +2286,6 @@ public static class FbxHumanoidClipBuilder
 			transform7.rotation = transform6.rotation * Quaternion.Inverse(sourceBindWorld[toeBone]) * targetBindWorld[toeBone];
 		}
 	}
-
-	private static AnimationClip BuildClip(FbxSampleGrid grid, float[] times, float[] rootPositions, Quaternion[] rootRotations, float[] muscles, int muscleCount, int keyCount)
-	{
-		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001f: Expected O, but got Unknown
-		FbxCurves.EnsureContinuity(rootRotations);
-		AnimationClip val = new AnimationClip
-		{
-			frameRate = grid.FrameRate,
-			legacy = true
-		};
-		Keyframe[] keys = (Keyframe[])(object)new Keyframe[keyCount];
-		FbxCurves.FillLinearKeys(times, rootPositions, 0, 3, keys);
-		FbxCurves.SetAnimatorCurve(val, "RootT.x", keys);
-		FbxCurves.FillLinearKeys(times, rootPositions, 1, 3, keys);
-		FbxCurves.SetAnimatorCurve(val, "RootT.y", keys);
-		FbxCurves.FillLinearKeys(times, rootPositions, 2, 3, keys);
-		FbxCurves.SetAnimatorCurve(val, "RootT.z", keys);
-		FbxCurves.SetAnimatorCurve(val, "RootQ.x", FbxCurves.LinearKeys(times, rootRotations, 0));
-		FbxCurves.SetAnimatorCurve(val, "RootQ.y", FbxCurves.LinearKeys(times, rootRotations, 1));
-		FbxCurves.SetAnimatorCurve(val, "RootQ.z", FbxCurves.LinearKeys(times, rootRotations, 2));
-		FbxCurves.SetAnimatorCurve(val, "RootQ.w", FbxCurves.LinearKeys(times, rootRotations, 3));
-		string[] muscleCurveNames = FbxHumanoidMap.MuscleCurveNames;
-		for (int i = 0; i < muscleCount; i++)
-		{
-			FbxCurves.FillLinearKeys(times, muscles, i, muscleCount, keys);
-			FbxCurves.SetAnimatorCurve(val, muscleCurveNames[i], keys);
-		}
-		val.legacy = false;
-		return val;
-	}
-
-	public static bool TryBuild(FbxScene scene, FbxTake take, Options options, out AnimationClip clip, out string error)
-	{
-		//IL_0051: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0056: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0082: Expected O, but got Unknown
-		//IL_00db: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0106: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0123: Unknown result type (might be due to invalid IL or missing references)
-		//IL_010f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_012c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0158: Unknown result type (might be due to invalid IL or missing references)
-		//IL_015a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0182: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0184: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0193: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0195: Unknown result type (might be due to invalid IL or missing references)
-		//IL_019a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ae: Unknown result type (might be due to invalid IL or missing references)
-		clip = null;
-		error = null;
-		if (options == null)
-		{
-			options = new Options();
-		}
-		if (!FbxSampling.TryCreateGrid(scene, take, options.FirstFrame, options.LastFrame, options.MaxFrameRate, out var grid, out error))
-		{
-			return false;
-		}
-		float positionScale = (options.ApplyUnitScaleFactor ? (options.PositionScale * scene.UnitScaleFactor) : options.PositionScale);
-		Matrix4x4 mirror = Matrix4x4.Scale(options.MirrorAxis);
-		if (!FbxHumanoidRig.TryCreate(scene, mirror, positionScale, out var rig, out error))
-		{
-			return false;
-		}
-		HumanPoseHandler val = null;
-		try
-		{
-			try
-			{
-				val = new HumanPoseHandler(rig.Avatar, rig.Root);
-			}
-			catch (Exception ex)
-			{
-				error = "HumanPoseHandler rejected the scratch rig: " + ex.Message;
-				return false;
-			}
-			int keyCount = grid.KeyCount;
-			int muscleCount = HumanTrait.MuscleCount;
-			float[] times = grid.BuildTimes();
-			float[] array = new float[keyCount * 3];
-			Quaternion[] array2 = (Quaternion[])(object)new Quaternion[keyCount];
-			float[] array3 = new float[keyCount * muscleCount];
-			HumanPose val2 = default(HumanPose);
-			rig.ApplyRest();
-			for (int i = 0; i < keyCount; i++)
-			{
-				rig.ApplyTick(grid.TickAt(i));
-				val.GetHumanPose(ref val2);
-				if (val2.muscles == null || val2.muscles.Length != muscleCount)
-				{
-					error = $"HumanPose returned {((val2.muscles != null) ? val2.muscles.Length : 0)} muscles, expected {muscleCount}.";
-					return false;
-				}
-				array[i * 3] = val2.bodyPosition.x;
-				array[i * 3 + 1] = val2.bodyPosition.y;
-				array[i * 3 + 2] = val2.bodyPosition.z;
-				array2[i] = val2.bodyRotation;
-				for (int j = 0; j < muscleCount; j++)
-				{
-					array3[i * muscleCount + j] = val2.muscles[j];
-				}
-			}
-			clip = BuildClip(grid, times, array, array2, array3, muscleCount, keyCount);
-			if (options.RequireHumanMotion && !clip.humanMotion)
-			{
-				error = "AnimationClip did not register as humanMotion after writing muscle curves.";
-				DestroyClip(ref clip);
-				return false;
-			}
-			return true;
-		}
-		finally
-		{
-			if (val != null)
-			{
-				val.Dispose();
-			}
-			rig.Dispose();
-		}
-	}
-
-	private static void DestroyClip(ref AnimationClip clip)
-	{
-		if (!((Object)(object)clip == (Object)null))
-		{
-			if (Application.isPlaying)
-			{
-				Object.Destroy((Object)(object)clip);
-			}
-			else
-			{
-				Object.DestroyImmediate((Object)(object)clip);
-			}
-			clip = null;
-		}
-	}
 }
 
 
@@ -2464,17 +2327,6 @@ public static class FbxHumanoidMap
 
 	private static bool[] requiredBones;
 
-	private static string[] muscleCurveNames;
-
-	public static string[] MuscleCurveNames
-	{
-		get
-		{
-			PrimeHumanTraits();
-			return muscleCurveNames;
-		}
-	}
-
 	public static void PrimeHumanTraits()
 	{
 		if (humanBoneNames == null)
@@ -2487,51 +2339,9 @@ public static class FbxHumanoidMap
 				array[i] = HumanTrait.BoneName[i];
 				array2[i] = HumanTrait.RequiredBone(i);
 			}
-			string[] muscleName = HumanTrait.MuscleName;
-			string[] array3 = new string[muscleName.Length];
-			for (int j = 0; j < muscleName.Length; j++)
-			{
-				array3[j] = ToMuscleCurveName(muscleName[j]);
-			}
 			requiredBones = array2;
-			muscleCurveNames = array3;
 			humanBoneNames = array;
 		}
-	}
-
-	private static string ToMuscleCurveName(string muscleName)
-	{
-		int num = muscleName.IndexOf(' ');
-		if (num < 0)
-		{
-			return muscleName;
-		}
-		string text = muscleName.Substring(0, num);
-		if (text != "Left" && text != "Right")
-		{
-			return muscleName;
-		}
-		int num2 = muscleName.IndexOf(' ', num + 1);
-		if (num2 < 0)
-		{
-			return muscleName;
-		}
-		string text2 = muscleName.Substring(num + 1, num2 - num - 1);
-		switch (text2)
-		{
-		default:
-			if (!(text2 == "Little"))
-			{
-				return muscleName;
-			}
-			break;
-		case "Thumb":
-		case "Index":
-		case "Middle":
-		case "Ring":
-			break;
-		}
-		return text + "Hand." + text2 + "." + muscleName.Substring(num2 + 1);
 	}
 
 	private static Dictionary<string, HumanBodyBones> BuildTable()
@@ -3167,6 +2977,8 @@ public sealed class FbxHumanoidTarget : IDisposable
 
 	public int MappedBoneCount;
 
+	public List<Transform> Transforms;
+
 	private Transform[] bones;
 
 	private GameObject rootObject;
@@ -3180,25 +2992,24 @@ public sealed class FbxHumanoidTarget : IDisposable
 		return (Object)(object)transform != (Object)null;
 	}
 
-	public static bool TryCreate(GameObject prefabRoot, Avatar avatar, out FbxHumanoidTarget target, out string error)
+	public static bool TryCreate(GameObject prefabRoot, HumanDescription description, out FbxHumanoidTarget target, out string error)
 	{
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0092: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0176: Unknown result type (might be due to invalid IL or missing references)
-		//IL_017b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0188: Expected O, but got Unknown
-		//IL_0194: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0199: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01af: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0230: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0069: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ab: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0154: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0161: Expected O, but got Unknown
+		//IL_016c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0171: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0186: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0200: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0280: Unknown result type (might be due to invalid IL or missing references)
 		target = null;
 		error = null;
 		if ((Object)(object)prefabRoot == (Object)null)
@@ -3206,21 +3017,15 @@ public sealed class FbxHumanoidTarget : IDisposable
 			error = "Target prefab is null.";
 			return false;
 		}
-		if ((Object)(object)avatar == (Object)null || !avatar.isValid || !avatar.isHuman)
+		if (description.human == null || description.human.Length == 0)
 		{
-			error = "Target avatar is missing or not a valid humanoid avatar.";
-			return false;
-		}
-		HumanDescription humanDescription = avatar.humanDescription;
-		if (humanDescription.human == null || humanDescription.human.Length == 0)
-		{
-			error = "Target avatar has no human bone mapping.";
+			error = "Target has no human bone mapping.";
 			return false;
 		}
 		Dictionary<string, HumanBodyBones> dictionary = new Dictionary<string, HumanBodyBones>(StringComparer.Ordinal);
-		for (int i = 0; i < humanDescription.human.Length; i++)
+		for (int i = 0; i < description.human.Length; i++)
 		{
-			HumanBone val = humanDescription.human[i];
+			HumanBone val = description.human[i];
 			if (FbxHumanoidMap.TryGetHumanBone(((HumanBone)(ref val)).humanName, out var bone))
 			{
 				dictionary[((HumanBone)(ref val)).boneName] = bone;
@@ -3228,7 +3033,7 @@ public sealed class FbxHumanoidTarget : IDisposable
 		}
 		if (!dictionary.ContainsValue((HumanBodyBones)0))
 		{
-			error = "Target avatar does not map a Hips bone.";
+			error = "Target does not map a Hips bone.";
 			return false;
 		}
 		string text = null;
@@ -3257,8 +3062,8 @@ public sealed class FbxHumanoidTarget : IDisposable
 		}
 		FbxHumanoidTarget fbxHumanoidTarget = new FbxHumanoidTarget
 		{
-			Avatar = avatar,
-			bones = (Transform[])(object)new Transform[55]
+			bones = (Transform[])(object)new Transform[55],
+			Transforms = new List<Transform>()
 		};
 		fbxHumanoidTarget.rootObject = new GameObject("FbxHumanoidTarget")
 		{
@@ -3267,8 +3072,7 @@ public sealed class FbxHumanoidTarget : IDisposable
 		fbxHumanoidTarget.rootObject.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
 		fbxHumanoidTarget.rootObject.transform.localScale = Vector3.one;
 		fbxHumanoidTarget.Root = fbxHumanoidTarget.rootObject.transform;
-		List<Transform> list = new List<Transform>();
-		fbxHumanoidTarget.Mirror(val2, fbxHumanoidTarget.Root, dictionary, list);
+		fbxHumanoidTarget.Mirror(val2, fbxHumanoidTarget.Root, dictionary, fbxHumanoidTarget.Transforms);
 		fbxHumanoidTarget.hips = fbxHumanoidTarget.bones[0];
 		if ((Object)(object)fbxHumanoidTarget.hips == (Object)null)
 		{
@@ -3278,9 +3082,9 @@ public sealed class FbxHumanoidTarget : IDisposable
 		}
 		float num = float.MinValue;
 		float num2 = float.MaxValue;
-		for (int k = 0; k < list.Count; k++)
+		for (int k = 0; k < fbxHumanoidTarget.Transforms.Count; k++)
 		{
-			float y = list[k].position.y;
+			float y = fbxHumanoidTarget.Transforms[k].position.y;
 			if (y > num)
 			{
 				num = y;
@@ -3295,6 +3099,13 @@ public sealed class FbxHumanoidTarget : IDisposable
 		{
 			fbxHumanoidTarget.Dispose();
 			error = $"Target rig rest height is {fbxHumanoidTarget.Height:0.###}m, expected between 0.5m and 5m.";
+			return false;
+		}
+		fbxHumanoidTarget.Avatar = AvatarBuilder.BuildHumanAvatar(fbxHumanoidTarget.rootObject, description);
+		if (!fbxHumanoidTarget.Avatar.isValid || !fbxHumanoidTarget.Avatar.isHuman)
+		{
+			fbxHumanoidTarget.Dispose();
+			error = "AvatarBuilder.BuildHumanAvatar rejected the target rig (see console for details).";
 			return false;
 		}
 		int num3 = 0;
@@ -3358,21 +3169,259 @@ public sealed class FbxHumanoidTarget : IDisposable
 
 	public void Dispose()
 	{
-		if ((Object)(object)rootObject != (Object)null)
-		{
-			if (Application.isPlaying)
-			{
-				Object.Destroy((Object)(object)rootObject);
-			}
-			else
-			{
-				Object.DestroyImmediate((Object)(object)rootObject);
-			}
-		}
+		DestroyObject((Object)(object)Avatar);
+		DestroyObject((Object)(object)rootObject);
+		Avatar = null;
 		rootObject = null;
 		Root = null;
 		hips = null;
 		bones = null;
+		Transforms = null;
+	}
+
+	private static void DestroyObject(Object target)
+	{
+		if (!(target == (Object)null))
+		{
+			if (Application.isPlaying)
+			{
+				Object.Destroy(target);
+			}
+			else
+			{
+				Object.DestroyImmediate(target);
+			}
+		}
+	}
+}
+
+
+using System;
+using Rust.Fbx;
+using Unity.Collections;
+using UnityEngine;
+using UnityEngine.Animations;
+
+public sealed class FbxPoseClip : IDisposable
+{
+	public readonly string[] BoneNames;
+
+	public readonly int KeyCount;
+
+	public readonly float FrameRate;
+
+	public FbxRootMotion RootMotion;
+
+	private NativeArray<Vector3> positions;
+
+	private NativeArray<Quaternion> rotations;
+
+	private NativeArray<bool> writesPosition;
+
+	public float Length => (float)(KeyCount - 1) / FrameRate;
+
+	public FbxPoseClip(string[] boneNames, bool[] writesPosition, int keyCount, float frameRate)
+	{
+		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0048: Unknown result type (might be due to invalid IL or missing references)
+		BoneNames = boneNames;
+		KeyCount = keyCount;
+		FrameRate = frameRate;
+		positions = new NativeArray<Vector3>(boneNames.Length * keyCount, (Allocator)4, (NativeArrayOptions)1);
+		rotations = new NativeArray<Quaternion>(boneNames.Length * keyCount, (Allocator)4, (NativeArrayOptions)1);
+		this.writesPosition = new NativeArray<bool>(writesPosition, (Allocator)4);
+	}
+
+	public void SetKey(int bone, int key, Vector3 position, Quaternion rotation)
+	{
+		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		int num = bone * KeyCount + key;
+		positions[num] = position;
+		rotations[num] = rotation;
+	}
+
+	public void EnsureContinuity()
+	{
+		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
+		for (int i = 0; i < BoneNames.Length; i++)
+		{
+			for (int j = 1; j < KeyCount; j++)
+			{
+				int num = i * KeyCount + j;
+				Quaternion val = rotations[num];
+				if (Quaternion.Dot(val, rotations[num - 1]) < 0f)
+				{
+					rotations[num] = new Quaternion(0f - val.x, 0f - val.y, 0f - val.z, 0f - val.w);
+				}
+			}
+		}
+	}
+
+	public FbxPoseJob CreateJob(Animator animator)
+	{
+		//IL_005a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0070: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0075: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0082: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+		NativeArray<TransformStreamHandle> bones = default(NativeArray<TransformStreamHandle>);
+		bones..ctor(BoneNames.Length, (Allocator)4, (NativeArrayOptions)1);
+		for (int i = 0; i < BoneNames.Length; i++)
+		{
+			Transform val = FindChild(((Component)animator).transform, BoneNames[i]);
+			if ((Object)(object)val != (Object)null)
+			{
+				bones[i] = AnimatorJobExtensions.BindStreamTransform(animator, val);
+			}
+		}
+		FbxPoseJob result = default(FbxPoseJob);
+		result.Bones = bones;
+		result.Positions = positions;
+		result.Rotations = rotations;
+		result.WritesPosition = writesPosition;
+		result.KeyCount = KeyCount;
+		result.FrameRate = FrameRate;
+		return result;
+	}
+
+	public void Dispose()
+	{
+		if (positions.IsCreated)
+		{
+			positions.Dispose();
+		}
+		if (rotations.IsCreated)
+		{
+			rotations.Dispose();
+		}
+		if (writesPosition.IsCreated)
+		{
+			writesPosition.Dispose();
+		}
+	}
+
+	private static Transform FindChild(Transform parent, string name)
+	{
+		for (int i = 0; i < parent.childCount; i++)
+		{
+			Transform child = parent.GetChild(i);
+			if (((Object)child).name == name)
+			{
+				return child;
+			}
+			Transform val = FindChild(child, name);
+			if ((Object)(object)val != (Object)null)
+			{
+				return val;
+			}
+		}
+		return null;
+	}
+}
+
+
+using Unity.Collections;
+using UnityEngine;
+using UnityEngine.Animations;
+
+public struct FbxPoseJob : IAnimationJob
+{
+	[ReadOnly]
+	public NativeArray<TransformStreamHandle> Bones;
+
+	[ReadOnly]
+	public NativeArray<Vector3> Positions;
+
+	[ReadOnly]
+	public NativeArray<Quaternion> Rotations;
+
+	[ReadOnly]
+	public NativeArray<bool> WritesPosition;
+
+	public int KeyCount;
+
+	public float FrameRate;
+
+	public float Time;
+
+	public void ProcessRootMotion(AnimationStream stream)
+	{
+	}
+
+	public void ProcessAnimation(AnimationStream stream)
+	{
+		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0069: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b6: Unknown result type (might be due to invalid IL or missing references)
+		float num = Mathf.Clamp(Time * FrameRate, 0f, (float)(KeyCount - 1));
+		int num2 = Mathf.Min((int)num, KeyCount - 2);
+		float num3 = num - (float)num2;
+		for (int i = 0; i < Bones.Length; i++)
+		{
+			TransformStreamHandle val = Bones[i];
+			if (((TransformStreamHandle)(ref val)).IsValid(stream))
+			{
+				int num4 = i * KeyCount + num2;
+				((TransformStreamHandle)(ref val)).SetLocalRotation(stream, Nlerp(Rotations[num4], Rotations[num4 + 1], num3));
+				if (WritesPosition[i])
+				{
+					((TransformStreamHandle)(ref val)).SetLocalPosition(stream, Vector3.Lerp(Positions[num4], Positions[num4 + 1], num3));
+				}
+			}
+		}
+	}
+
+	public void Dispose()
+	{
+		if (Bones.IsCreated)
+		{
+			Bones.Dispose();
+		}
+	}
+
+	private static Quaternion Nlerp(Quaternion from, Quaternion to, float blend)
+	{
+		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0008: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+		Quaternion val = default(Quaternion);
+		((Quaternion)(ref val))..ctor(from.x + (to.x - from.x) * blend, from.y + (to.y - from.y) * blend, from.z + (to.z - from.z) * blend, from.w + (to.w - from.w) * blend);
+		return ((Quaternion)(ref val)).normalized;
 	}
 }
 
@@ -4792,8 +4841,6 @@ public sealed class Options
 	public int LastFrame = -1;
 
 	public float MaxFrameRate;
-
-	public bool RequireHumanMotion = true;
 }
 
 

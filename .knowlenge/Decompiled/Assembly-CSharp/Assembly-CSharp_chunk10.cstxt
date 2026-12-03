@@ -4,6 +4,2371 @@ using Facepunch;
 using ProtoBuf;
 using UnityEngine;
 
+public class ElectricBattery : IOEntity, IInstanceDataReceiver
+{
+	public class DischargeWorkQueue : PersistentObjectWorkQueue<ElectricBattery>
+	{
+		protected override void RunJob(ElectricBattery entity)
+		{
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001e: Unknown result type (might be due to invalid IL or missing references)
+			if (!(TimeSince.op_Implicit(entity.lastDischargeCheck) < 1f))
+			{
+				entity.lastDischargeCheck = TimeSince.op_Implicit(0f);
+				entity.CheckDischarge();
+			}
+		}
+	}
+
+	public int maxOutput;
+
+	public float maxCapactiySeconds;
+
+	public float rustWattSeconds;
+
+	[Tooltip("How much energy we can request from power sources for charging is this value multiplied by our maxOutput")]
+	public float maximumInboundEnergyRatio = 4f;
+
+	public bool rechargable;
+
+	public float chargeRatio = 0.25f;
+
+	private int activeDrain;
+
+	private float lastChargeIn;
+
+	private const float tickRateSeconds = 1f;
+
+	public const Flags Flag_HalfFull = Flags.Reserved5;
+
+	public const Flags Flag_VeryFull = Flags.Reserved6;
+
+	public const Flags Flag_Full = Flags.Reserved9;
+
+	private bool wasLoaded;
+
+	private TimeSince lastDischargeCheck;
+
+	private HashSet<(IOEntity entity, int inputIndex)> connectedList = new HashSet<(IOEntity, int)>();
+
+	private HashSet<(IOEntity entity, int inputIndex)> auxConnectedList = new HashSet<(IOEntity, int)>();
+
+	[ServerVar(Saved = true)]
+	public static float DischargeBudgetMs = 0.05f;
+
+	public static DischargeWorkQueue DischargeQueue = new DischargeWorkQueue();
+
+	private Queue<int> inputHistory = new Queue<int>();
+
+	private const int inputHistorySize = 5;
+
+	private Action TickUsageCB;
+
+	private Action AddChargeCB;
+
+	public override bool IsRootEntity()
+	{
+		return true;
+	}
+
+	public override int ConsumptionAmount()
+	{
+		return 0;
+	}
+
+	public override int MaximalPowerOutput()
+	{
+		return maxOutput;
+	}
+
+	public int GetActiveDrain()
+	{
+		if (!IsOn())
+		{
+			return 0;
+		}
+		return activeDrain;
+	}
+
+	public void ReceiveInstanceData(InstanceData data)
+	{
+		rustWattSeconds = data.dataInt;
+	}
+
+	public override void ServerInit()
+	{
+		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		base.ServerInit();
+		lastDischargeCheck = TimeSince.op_Implicit(0f);
+		((PersistentObjectWorkQueue<ElectricBattery>)DischargeQueue).Add(this);
+	}
+
+	internal override void DoServerDestroy()
+	{
+		base.DoServerDestroy();
+		((PersistentObjectWorkQueue<ElectricBattery>)DischargeQueue).Remove(this);
+	}
+
+	public override void PostServerLoad()
+	{
+		base.PostServerLoad();
+		wasLoaded = true;
+	}
+
+	public override void OnPickedUp(Item createdItem, BasePlayer player)
+	{
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001b: Expected O, but got Unknown
+		base.OnPickedUp(createdItem, player);
+		if (createdItem.instanceData == null)
+		{
+			createdItem.instanceData = new InstanceData();
+		}
+		createdItem.instanceData.ShouldPool = false;
+		createdItem.instanceData.dataInt = Mathf.FloorToInt(rustWattSeconds);
+	}
+
+	public override int GetCurrentEnergy()
+	{
+		return currentEnergy;
+	}
+
+	public int GetDrain()
+	{
+		connectedList.Clear();
+		auxConnectedList.Clear();
+		IOEntity iOEntity = outputs[0].connectedTo.Get();
+		if ((Object)(object)iOEntity != (Object)null)
+		{
+			int connectedToSlot = outputs[0].connectedToSlot;
+			if (iOEntity.WantsPower(connectedToSlot))
+			{
+				AddConnectedRecursive(iOEntity, connectedToSlot, ref connectedList);
+			}
+			else
+			{
+				connectedList.Add((iOEntity, connectedToSlot));
+			}
+		}
+		int num = 0;
+		if (HasFlag(Flags.Reserved9))
+		{
+			IOEntity iOEntity2 = outputs[1].connectedTo.Get();
+			if ((Object)(object)iOEntity2 != (Object)null)
+			{
+				int connectedToSlot2 = outputs[1].connectedToSlot;
+				if (iOEntity2.WantsPower(connectedToSlot2))
+				{
+					AddConnectedRecursive(iOEntity2, connectedToSlot2, ref auxConnectedList);
+				}
+				else
+				{
+					auxConnectedList.Add((iOEntity2, connectedToSlot2));
+				}
+			}
+			foreach (var auxConnected in auxConnectedList)
+			{
+				if (auxConnected.entity.ShouldDrainBattery(this))
+				{
+					num += auxConnected.entity.DesiredPower(auxConnected.inputIndex);
+					if (num >= 1)
+					{
+						num = 1;
+						break;
+					}
+				}
+			}
+		}
+		int num2 = num;
+		foreach (var connected in connectedList)
+		{
+			if (connected.entity.ShouldDrainBattery(this))
+			{
+				num2 += connected.entity.DesiredPower(connected.inputIndex);
+				if (num2 >= maxOutput)
+				{
+					num2 = maxOutput;
+					break;
+				}
+			}
+		}
+		return num2;
+	}
+
+	public void AddConnectedRecursive(IOEntity root, int inputIndex, ref HashSet<(IOEntity, int)> listToUse)
+	{
+		listToUse.Add((root, inputIndex));
+		if (!root.WantsPassthroughPower())
+		{
+			return;
+		}
+		for (int i = 0; i < root.outputs.Length; i++)
+		{
+			if (!root.AllowDrainFrom(i))
+			{
+				continue;
+			}
+			IOSlot iOSlot = root.outputs[i];
+			if (iOSlot.type == IOType.Electric)
+			{
+				IOEntity iOEntity = iOSlot.connectedTo.Get();
+				if ((Object)(object)iOEntity != (Object)null && !listToUse.Contains((iOEntity, iOSlot.connectedToSlot)) && iOEntity.WantsPower(iOSlot.connectedToSlot))
+				{
+					AddConnectedRecursive(iOEntity, iOSlot.connectedToSlot, ref listToUse);
+				}
+			}
+		}
+	}
+
+	public override int DesiredPower(int inputIndex = 0)
+	{
+		if (rustWattSeconds >= maxCapactiySeconds)
+		{
+			return 0;
+		}
+		if (!IsFlickering())
+		{
+			return Mathf.Min(currentEnergy, Mathf.FloorToInt((float)maxOutput * maximumInboundEnergyRatio));
+		}
+		return GetHighestInputFromHistory();
+	}
+
+	public override void IOStateChanged(int inputAmount, int inputSlot)
+	{
+		base.IOStateChanged(inputAmount, inputSlot);
+		if (IsFlickering())
+		{
+			if (inputHistory.Count >= 5)
+			{
+				inputHistory.Dequeue();
+			}
+			inputHistory.Enqueue(inputAmount);
+		}
+		if (inputSlot == 0 && rechargable)
+		{
+			if (AddChargeCB == null)
+			{
+				AddChargeCB = AddCharge;
+			}
+			if (!IsPowered() && !IsFlickering())
+			{
+				((FacepunchBehaviour)this).CancelInvoke(AddChargeCB);
+				lastChargeIn = 0f;
+			}
+			else if (!((FacepunchBehaviour)this).IsInvoking(AddChargeCB))
+			{
+				((FacepunchBehaviour)this).InvokeRandomized(AddChargeCB, 1f, 1f, 0.1f);
+			}
+		}
+	}
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		switch (outputSlot)
+		{
+		case 0:
+			if (IsOn())
+			{
+				return Mathf.FloorToInt((float)maxOutput * ((rustWattSeconds >= 1f) ? 1f : 0f));
+			}
+			return 0;
+		case 1:
+			if (!HasFlag(Flags.Reserved9))
+			{
+				return 0;
+			}
+			return 1;
+		default:
+			return 0;
+		}
+	}
+
+	public override bool WantsPower(int inputIndex)
+	{
+		return rustWattSeconds < maxCapactiySeconds;
+	}
+
+	public override void SendAdditionalData(BasePlayer player, int slot, bool input)
+	{
+		int passthroughAmountForAnySlot = GetPassthroughAmountForAnySlot(slot, input);
+		ClientRPC(RpcTarget.Player("Client_ReceiveAdditionalData", player), currentEnergy, passthroughAmountForAnySlot, rustWattSeconds, (float)activeDrain);
+	}
+
+	public override void OnCircuitChanged(bool forceUpdate)
+	{
+		base.OnCircuitChanged(forceUpdate);
+		int drain = GetDrain();
+		activeDrain = drain;
+	}
+
+	public void CheckDischarge()
+	{
+		if (rustWattSeconds < 5f)
+		{
+			SetDischarging(wantsOn: false);
+			return;
+		}
+		IOEntity iOEntity = outputs[0].connectedTo.Get();
+		IOEntity iOEntity2 = outputs[1].connectedTo.Get();
+		int drain = GetDrain();
+		activeDrain = drain;
+		SetDischarging((Object)(object)iOEntity != (Object)null || (Object)(object)iOEntity2 != (Object)null);
+	}
+
+	public void SetDischarging(bool wantsOn)
+	{
+		SetPassthroughOn(wantsOn);
+	}
+
+	private int GetHighestInputFromHistory()
+	{
+		int num = 0;
+		foreach (int item in inputHistory)
+		{
+			if (item > num)
+			{
+				num = item;
+			}
+		}
+		return num;
+	}
+
+	public void TickUsage()
+	{
+		float oldCharge = rustWattSeconds;
+		bool num = rustWattSeconds > 0f;
+		if (rustWattSeconds >= 1f)
+		{
+			float num2 = 1f * (float)activeDrain;
+			rustWattSeconds -= num2;
+		}
+		if (rustWattSeconds <= 0f)
+		{
+			rustWattSeconds = 0f;
+		}
+		bool flag = rustWattSeconds > 0f;
+		ChargeChanged(oldCharge);
+		if (num != flag)
+		{
+			MarkDirty();
+			SendNetworkUpdate();
+		}
+	}
+
+	public virtual void ChargeChanged(float oldCharge)
+	{
+		bool flag = rustWattSeconds > maxCapactiySeconds * 0.25f;
+		bool flag2 = rustWattSeconds > maxCapactiySeconds * 0.75f;
+		FlagsUpdateScope setFlags = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate_Flags);
+		try
+		{
+			if (HasFlag(Flags.Reserved5) != flag || HasFlag(Flags.Reserved6) != flag2)
+			{
+				setFlags.Set(Flags.Reserved5, flag);
+				setFlags.Set(Flags.Reserved6, flag2);
+			}
+			RefreshFullChargeFlag();
+		}
+		finally
+		{
+			((IDisposable)setFlags/*cast due to .constrained prefix*/).Dispose();
+		}
+		void RefreshFullChargeFlag()
+		{
+			bool flag3 = (float)Mathf.RoundToInt(rustWattSeconds / 60f) >= maxCapactiySeconds / 60f;
+			bool flag4 = HasFlag(Flags.Reserved9);
+			if (flag3 && !flag4)
+			{
+				setFlags.Set(Flags.Reserved9, b: true);
+				MarkDirtyForceUpdateOutputs();
+			}
+			else if (!flag3 && flag4 && ((float)activeDrain > lastChargeIn || lastChargeIn == 0f))
+			{
+				setFlags.Set(Flags.Reserved9, b: false);
+				MarkDirtyForceUpdateOutputs();
+			}
+		}
+	}
+
+	public void SetCharge(float charge)
+	{
+		float oldCharge = rustWattSeconds;
+		rustWattSeconds = charge;
+		ChargeChanged(oldCharge);
+	}
+
+	public void AddCharge()
+	{
+		float oldCharge = rustWattSeconds;
+		float num = (lastChargeIn = (float)Mathf.Min(IsFlickering() ? GetHighestInputFromHistory() : currentEnergy, DesiredPower()) * 1f * chargeRatio);
+		if (num > 0f)
+		{
+			rustWattSeconds += num;
+			rustWattSeconds = Mathf.Clamp(rustWattSeconds, 0f, maxCapactiySeconds);
+			ChargeChanged(oldCharge);
+		}
+	}
+
+	public void SetPassthroughOn(bool wantsOn)
+	{
+		if (wantsOn == IsOn() && !wasLoaded)
+		{
+			return;
+		}
+		wasLoaded = false;
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+		{
+			flagsUpdateScope.Set(Flags.On, wantsOn);
+		}
+		if (TickUsageCB == null)
+		{
+			TickUsageCB = TickUsage;
+		}
+		if (IsOn())
+		{
+			if (!((FacepunchBehaviour)this).IsInvoking(TickUsageCB))
+			{
+				((FacepunchBehaviour)this).InvokeRandomized(TickUsageCB, 1f, 1f, 0.1f);
+			}
+		}
+		else
+		{
+			((FacepunchBehaviour)this).CancelInvoke(TickUsageCB);
+		}
+		MarkDirty();
+	}
+
+	public void UnBusy()
+	{
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		flagsUpdateScope.Set(Flags.Busy, b: false);
+	}
+
+	public override void Save(SaveInfo info)
+	{
+		base.Save(info);
+		if (info.msg.ioEntity == null)
+		{
+			info.msg.ioEntity = Pool.Get<IOEntity>();
+		}
+		info.msg.ioEntity.genericFloat1 = rustWattSeconds;
+	}
+
+	public override void Load(LoadInfo info)
+	{
+		base.Load(info);
+		if (info.msg.ioEntity != null)
+		{
+			rustWattSeconds = info.msg.ioEntity.genericFloat1;
+		}
+	}
+
+	[ServerVar]
+	public static void batteryid(Arg arg)
+	{
+		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		ElectricBattery electricBattery = BaseNetworkable.serverEntities.Find(arg.GetEntityID(1)) as ElectricBattery;
+		if ((Object)(object)electricBattery == (Object)null)
+		{
+			arg.ReplyWith("Not a battery");
+			return;
+		}
+		string @string = arg.GetString(0, "");
+		if (!(@string == "charge"))
+		{
+			if (@string == "deplete")
+			{
+				float oldCharge = electricBattery.rustWattSeconds;
+				electricBattery.rustWattSeconds = 0f;
+				electricBattery.ChargeChanged(oldCharge);
+				arg.ReplyWith("Depleted " + electricBattery.GetDisplayName().english);
+			}
+			else
+			{
+				arg.ReplyWith("Unknown command");
+			}
+		}
+		else
+		{
+			float oldCharge2 = electricBattery.rustWattSeconds;
+			float num = arg.GetInt(2, (int)electricBattery.maxCapactiySeconds / 60);
+			electricBattery.rustWattSeconds = Mathf.Clamp(electricBattery.rustWattSeconds + num * 60f, 0f, electricBattery.maxCapactiySeconds);
+			electricBattery.ChargeChanged(oldCharge2);
+			arg.ReplyWith("Charged " + electricBattery.GetDisplayName().english);
+		}
+	}
+}
+
+
+public class DischargeWorkQueue : PersistentObjectWorkQueue<ElectricBattery>
+{
+	protected override void RunJob(ElectricBattery entity)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001e: Unknown result type (might be due to invalid IL or missing references)
+		if (!(TimeSince.op_Implicit(entity.lastDischargeCheck) < 1f))
+		{
+			entity.lastDischargeCheck = TimeSince.op_Implicit(0f);
+			entity.CheckDischarge();
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public class BaseDetector : IOEntity, IDetector
+{
+	public PlayerDetectionTrigger myTrigger;
+
+	public const Flags Flag_HasContents = Flags.Reserved1;
+
+	public override int ConsumptionAmount()
+	{
+		return base.ConsumptionAmount();
+	}
+
+	public virtual bool ShouldTrigger()
+	{
+		return IsPowered();
+	}
+
+	public virtual void OnObjects()
+	{
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+		{
+			flagsUpdateScope.Set(Flags.Reserved1, b: true);
+		}
+		if (ShouldTrigger())
+		{
+			OnDetectorTriggered();
+			MarkDirty();
+		}
+	}
+
+	public void OnObjectAdded(GameObject obj, Collider col)
+	{
+	}
+
+	public virtual void OnEmpty()
+	{
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+		{
+			flagsUpdateScope.Set(Flags.Reserved1, b: false);
+		}
+		if (ShouldTrigger())
+		{
+			OnDetectorReleased();
+			MarkDirty();
+		}
+	}
+
+	public virtual void OnDetectorTriggered()
+	{
+	}
+
+	public virtual void OnDetectorReleased()
+	{
+	}
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		if (!HasFlag(Flags.Reserved1))
+		{
+			return 0;
+		}
+		return base.GetPassthroughAmount();
+	}
+}
+
+
+using UnityEngine;
+
+public interface IDetector
+{
+	bool ShouldTrigger();
+
+	void OnObjects();
+
+	void OnObjectAdded(GameObject obj, Collider col);
+
+	void OnEmpty();
+}
+
+
+using System;
+using System.Collections.Generic;
+using Facepunch;
+using UnityEngine;
+
+public class LaserDetector : BaseDetector
+{
+	public const Flags Flag_Triggered = Flags.Reserved12;
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		if (!HasFlag(Flags.Reserved12))
+		{
+			return 0;
+		}
+		return currentEnergy;
+	}
+
+	public override void OnFlagsChanged(Flags old, Flags next)
+	{
+		base.OnFlagsChanged(old, next);
+		if (IsPowered() && (next & Flags.Reserved1) == Flags.Reserved1)
+		{
+			((FacepunchBehaviour)this).InvokeRepeating((Action)VisibilityCheck, 0f, 1f);
+		}
+		else
+		{
+			((FacepunchBehaviour)this).CancelInvoke((Action)VisibilityCheck);
+		}
+	}
+
+	private void VisibilityCheck()
+	{
+		if (myTrigger.entityContents == null)
+		{
+			return;
+		}
+		bool b = false;
+		foreach (BaseEntity entityContent in myTrigger.entityContents)
+		{
+			if (!entityContent.isClient && CanSee(entityContent))
+			{
+				b = true;
+				break;
+			}
+		}
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+		{
+			flagsUpdateScope.Set(Flags.Reserved12, b);
+		}
+		MarkDirty();
+	}
+
+	public override void OnEmpty()
+	{
+		base.OnEmpty();
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+		{
+			flagsUpdateScope.Set(Flags.Reserved12, b: false);
+		}
+		MarkDirty();
+	}
+
+	public bool CanSee(BaseEntity ent)
+	{
+		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0070: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ea: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00fb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0100: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0104: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0109: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0111: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0112: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0114: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014c: Unknown result type (might be due to invalid IL or missing references)
+		PooledList<RaycastHit> val = Pool.Get<PooledList<RaycastHit>>();
+		try
+		{
+			Vector3 val2 = ((Component)this).transform.position + ((Component)this).transform.forward * 0.25f;
+			GamePhysics.TraceAll(new Ray(val2, ((Component)this).transform.forward), 0.12f, (List<RaycastHit>)(object)val, 12f, 0x48A12101 | LayerMask.op_Implicit(myTrigger.InterestLayers), (QueryTriggerInteraction)1, this);
+			foreach (RaycastHit item in (List<RaycastHit>)(object)val)
+			{
+				BaseEntity entity = item.GetEntity();
+				if (!((Object)(object)entity == (Object)null) && !entity.isClient)
+				{
+					return (Object)(object)entity == (Object)(object)ent;
+				}
+			}
+			if (!(ent is BaseVehicle))
+			{
+				return false;
+			}
+			Vector3 worldVelocity = ent.GetWorldVelocity();
+			if (((Vector3)(ref worldVelocity)).magnitude > 5f)
+			{
+				Vector3 val3 = ((Component)ent).transform.position + worldVelocity * Time.fixedDeltaTime - val2;
+				Vector3 normalized = ((Vector3)(ref val3)).normalized;
+				((List<RaycastHit>)(object)val).Clear();
+				GamePhysics.TraceAll(new Ray(val2, normalized), 0.25f, (List<RaycastHit>)(object)val, 20f, 0x48A12101 | LayerMask.op_Implicit(myTrigger.InterestLayers), (QueryTriggerInteraction)1, this);
+				foreach (RaycastHit item2 in (List<RaycastHit>)(object)val)
+				{
+					BaseEntity entity2 = item2.GetEntity();
+					if (!((Object)(object)entity2 == (Object)null) && !entity2.isClient && (Object)(object)entity2 == (Object)(object)ent)
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+	}
+
+	public override void UpdateHasPower(int inputAmount, int inputSlot)
+	{
+		base.UpdateHasPower(inputAmount, inputSlot);
+		if (inputAmount == 0)
+		{
+			using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+			{
+				flagsUpdateScope.Set(Flags.Reserved12, b: false);
+			}
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public class PlayerDetectionTrigger : TriggerBase
+{
+	public GameObject detector;
+
+	public IDetector _detector;
+
+	private IDetector myDetector
+	{
+		get
+		{
+			if (_detector == null && (Object)(object)detector != (Object)null)
+			{
+				_detector = detector.GetComponent<IDetector>();
+			}
+			return _detector;
+		}
+	}
+
+	public override GameObject InterestedInObject(GameObject obj)
+	{
+		obj = base.InterestedInObject(obj);
+		if ((Object)(object)obj == (Object)null)
+		{
+			return null;
+		}
+		BaseEntity baseEntity = obj.ToBaseEntity();
+		if ((Object)(object)baseEntity == (Object)null)
+		{
+			return null;
+		}
+		if (baseEntity.isClient)
+		{
+			return null;
+		}
+		return ((Component)baseEntity).gameObject;
+	}
+
+	public override void OnObjects()
+	{
+		base.OnObjects();
+		if (myDetector != null)
+		{
+			myDetector.OnObjects();
+		}
+	}
+
+	internal override void OnObjectAdded(GameObject obj, Collider col)
+	{
+		base.OnObjectAdded(obj, col);
+		if (myDetector != null)
+		{
+			myDetector.OnObjectAdded(obj, col);
+		}
+	}
+
+	public override void OnEmpty()
+	{
+		base.OnEmpty();
+		if (myDetector != null)
+		{
+			myDetector.OnEmpty();
+		}
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+public class PressurePad : BaseDetector
+{
+	public float pressPowerTime = 0.5f;
+
+	public int pressPowerAmount = 2;
+
+	private const Flags Flag_EmittingPower = Flags.Reserved3;
+
+	public override int ConsumptionAmount()
+	{
+		return 0;
+	}
+
+	public override bool IsRootEntity()
+	{
+		return true;
+	}
+
+	public override bool ShouldTrigger()
+	{
+		return true;
+	}
+
+	public override void OnDetectorTriggered()
+	{
+		base.OnDetectorTriggered();
+		((FacepunchBehaviour)this).Invoke((Action)UnpowerTime, pressPowerTime);
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		flagsUpdateScope.Set(Flags.Reserved3, b: true);
+	}
+
+	public override void OnDetectorReleased()
+	{
+		base.OnDetectorReleased();
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		flagsUpdateScope.Set(Flags.Reserved3, b: false);
+	}
+
+	public void UnpowerTime()
+	{
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+		{
+			flagsUpdateScope.Set(Flags.Reserved3, b: false);
+		}
+		MarkDirty();
+	}
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		if (HasFlag(Flags.Reserved1))
+		{
+			int passthroughAmount = base.GetPassthroughAmount(0);
+			if (HasFlag(Flags.Reserved3))
+			{
+				return Mathf.Max(pressPowerAmount, passthroughAmount);
+			}
+			if (IsPowered())
+			{
+				return passthroughAmount;
+			}
+		}
+		return 0;
+	}
+}
+
+
+using UnityEngine;
+
+public class ElectricalHeater : IOEntity
+{
+	public float fadeDuration = 1f;
+
+	public Light sourceLight;
+
+	public Light secondaryLight;
+
+	public GrowableHeatSource growableHeatSource;
+
+	public override int ConsumptionAmount()
+	{
+		return 3;
+	}
+
+	public override void ResetState()
+	{
+		base.ResetState();
+	}
+
+	public override void OnFlagsChanged(Flags old, Flags next)
+	{
+		base.OnFlagsChanged(old, next);
+		bool flag = (next & Flags.Reserved8) == Flags.Reserved8;
+		if ((old & Flags.Reserved8) == Flags.Reserved8 != flag && (Object)(object)growableHeatSource != (Object)null)
+		{
+			growableHeatSource.ForceUpdateGrowablesInRange();
+		}
+	}
+
+	public override void OnDied(HitInfo info)
+	{
+		base.OnDied(info);
+		if ((Object)(object)growableHeatSource != (Object)null)
+		{
+			growableHeatSource.ForceUpdateGrowablesInRange();
+		}
+	}
+
+	public override void OnParentChanging(BaseEntity oldParent, BaseEntity newParent)
+	{
+		base.OnParentChanging(oldParent, newParent);
+		GrowableHeatSource.FarmHeatSourceGrid.OnParentChanged(growableHeatSource, this, oldParent, newParent);
+	}
+}
+
+
+using System.Collections.Generic;
+using ConVar;
+using Facepunch;
+using UnityEngine;
+
+public class GrowableHeatSource : EntityComponent<BaseEntity>, IServerComponent
+{
+	public float heatAmount = 5f;
+
+	public AnimationCurve HeatFalloff = AnimationCurve.Linear(0f, 1f, 1f, 0f);
+
+	public static PartialMobileStaticGrid<GrowableHeatSource> FarmHeatSourceGrid = new PartialMobileStaticGrid<GrowableHeatSource>();
+
+	public float ApplyHeat(Vector3 forPosition)
+	{
+		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
+		if ((Object)(object)base.baseEntity == (Object)null)
+		{
+			return 0f;
+		}
+		if (base.baseEntity.IsOn() || (base.baseEntity is IOEntity iOEntity && iOEntity.IsPowered()))
+		{
+			float num = Vector3.Distance(forPosition, ((Component)this).transform.position);
+			float num2 = HeatFalloff.Evaluate(num / Server.artificialTemperatureGrowableRange);
+			return heatAmount * num2;
+		}
+		return 0f;
+	}
+
+	public void ForceUpdateGrowablesInRange()
+	{
+		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
+		List<IHeatSourceListener> list = Pool.Get<List<IHeatSourceListener>>();
+		int layerMask = 524544;
+		Vis.Entities(((Component)this).transform.position, Server.artificialTemperatureGrowableRange, list, layerMask, (QueryTriggerInteraction)2);
+		List<PlanterBox> list2 = Pool.Get<List<PlanterBox>>();
+		foreach (IHeatSourceListener item in list)
+		{
+			if (item is GrowableEntity growableEntity)
+			{
+				if (!growableEntity.isServer)
+				{
+					continue;
+				}
+				PlanterBox planter = growableEntity.GetPlanter();
+				if ((Object)(object)planter != (Object)null && !list2.Contains(planter))
+				{
+					list2.Add(planter);
+					planter.ForceTemperatureUpdate();
+				}
+			}
+			item.OnHeatSourceChanged();
+		}
+		Pool.FreeUnmanaged<PlanterBox>(ref list2);
+		Pool.FreeUnmanaged<IHeatSourceListener>(ref list);
+	}
+
+	public override void InitShared()
+	{
+		base.InitShared();
+		if (base.baseEntity.isServer)
+		{
+			FarmHeatSourceGrid.RegisterEntity(this, base.baseEntity);
+		}
+	}
+
+	public override void DestroyShared()
+	{
+		base.DestroyShared();
+		if (base.baseEntity.isServer)
+		{
+			FarmHeatSourceGrid.DeregisterEntity(this);
+		}
+	}
+}
+
+
+public interface IHeatSourceListener
+{
+	void OnHeatSourceChanged();
+}
+
+
+public class ElectricalBlocker : IOEntity
+{
+	protected int input1Amount;
+
+	protected int input2Amount;
+
+	public override int ConsumptionAmount()
+	{
+		return 0;
+	}
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		return base.GetPassthroughAmount(outputSlot) * ((!IsOn()) ? 1 : 0);
+	}
+
+	public override bool WantsPower(int inputIndex)
+	{
+		if (inputIndex != 0 || !IsFlickering())
+		{
+			return !IsOn();
+		}
+		return true;
+	}
+
+	public override void UpdateHasPower(int inputAmount, int inputSlot)
+	{
+		SetFlagLocal(Flags.Reserved8, input2Amount > 0);
+	}
+
+	public override void IOStateChanged(int inputAmount, int inputSlot)
+	{
+		base.IOStateChanged(inputAmount, inputSlot);
+	}
+
+	public virtual void UpdateBlocked()
+	{
+		bool num = IsOn();
+		SetFlagLocal(Flags.On, input1Amount > 0);
+		if (num != IsOn())
+		{
+			MarkDirty();
+		}
+	}
+
+	public override void UpdateFromInput(int inputAmount, int inputSlot)
+	{
+		switch (inputSlot)
+		{
+		case 1:
+			input1Amount = inputAmount;
+			UpdateBlocked();
+			break;
+		case 0:
+			input2Amount = inputAmount;
+			base.UpdateFromInput(inputAmount, inputSlot);
+			break;
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public class ElectricalCombiner : IOEntity
+{
+	public int input1Amount;
+
+	public int input2Amount;
+
+	public int input3Amount;
+
+	public override bool BlockFluidDraining => true;
+
+	public override bool IsRootEntity()
+	{
+		return true;
+	}
+
+	public override int ConsumptionAmount()
+	{
+		return 0;
+	}
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		int num = input1Amount + input2Amount + input3Amount;
+		Mathf.Clamp(num, 0, num);
+		return num;
+	}
+
+	public override void UpdateHasPower(int inputAmount, int inputSlot)
+	{
+		SetFlagLocal(Flags.Reserved8, input1Amount > 0 || input2Amount > 0);
+	}
+
+	public override void UpdateFromInput(int inputAmount, int slot)
+	{
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate_Flags);
+		if (inputAmount > 0 && IsConnectedTo(this, slot, IOEntity.backtracking * 2, defaultReturn: true))
+		{
+			inputAmount = 0;
+			flagsUpdateScope.Set(Flags.Reserved7, b: true);
+		}
+		else
+		{
+			flagsUpdateScope.Set(Flags.Reserved7, b: false);
+		}
+		switch (slot)
+		{
+		case 0:
+			input1Amount = inputAmount;
+			break;
+		case 1:
+			input2Amount = inputAmount;
+			break;
+		case 2:
+			input3Amount = inputAmount;
+			break;
+		}
+		int num = input1Amount + input2Amount + input3Amount;
+		bool b = num > 0;
+		flagsUpdateScope.Set(Flags.Reserved1, input1Amount > 0);
+		flagsUpdateScope.Set(Flags.Reserved2, input2Amount > 0);
+		flagsUpdateScope.Set(Flags.Reserved3, b);
+		flagsUpdateScope.Set(Flags.Reserved4, input1Amount > 0 || input2Amount > 0 || input3Amount > 0);
+		flagsUpdateScope.Set(Flags.On, num > 0);
+		base.UpdateFromInput(num, slot);
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+public class ElectricalDFlipFlop : IOEntity
+{
+	[NonSerialized]
+	private int setAmount;
+
+	[NonSerialized]
+	private int resetAmount;
+
+	[NonSerialized]
+	private int toggleAmount;
+
+	public override int ConsumptionAmount()
+	{
+		return 0;
+	}
+
+	public override void UpdateHasPower(int inputAmount, int inputSlot)
+	{
+		if (inputSlot == 0)
+		{
+			base.UpdateHasPower(inputAmount, inputSlot);
+		}
+	}
+
+	public bool GetDesiredState()
+	{
+		if (setAmount > 0 && resetAmount == 0)
+		{
+			return true;
+		}
+		if (setAmount > 0 && resetAmount > 0)
+		{
+			return true;
+		}
+		if (setAmount == 0 && resetAmount > 0)
+		{
+			return false;
+		}
+		if (toggleAmount > 0)
+		{
+			return !IsOn();
+		}
+		if (setAmount == 0 && resetAmount == 0)
+		{
+			return IsOn();
+		}
+		return false;
+	}
+
+	public void UpdateState()
+	{
+		if (IsPowered())
+		{
+			bool flag = IsOn();
+			bool desiredState = GetDesiredState();
+			using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+			{
+				flagsUpdateScope.Set(Flags.On, desiredState);
+			}
+			if (flag != IsOn())
+			{
+				MarkDirtyForceUpdateOutputs();
+			}
+		}
+	}
+
+	private bool DetectShortCircuit()
+	{
+		int num = 0;
+		for (int i = 0; i < outputs.Length; i++)
+		{
+			if (OutputsConnectedTo(this, IOEntity.backtracking, defaultReturn: false, i))
+			{
+				num++;
+				if (num >= 2)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	public override void UpdateFromInput(int inputAmount, int inputSlot)
+	{
+		bool flag = DetectShortCircuit();
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+		{
+			flagsUpdateScope.Set(Flags.Reserved7, flag);
+		}
+		if (flag && inputAmount > 0)
+		{
+			inputAmount = 0;
+		}
+		bool flag2 = false;
+		switch (inputSlot)
+		{
+		case 1:
+			flag2 = inputAmount != setAmount;
+			setAmount = inputAmount;
+			break;
+		case 2:
+			flag2 = inputAmount != resetAmount;
+			resetAmount = inputAmount;
+			break;
+		case 3:
+			flag2 = inputAmount != toggleAmount;
+			toggleAmount = inputAmount;
+			break;
+		case 0:
+			base.UpdateFromInput(inputAmount, inputSlot);
+			UpdateState();
+			break;
+		}
+		if (flag2)
+		{
+			UpdateState();
+		}
+	}
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		int result = Mathf.Max(0, currentEnergy);
+		if (outputSlot == -1)
+		{
+			return result;
+		}
+		if (!AllowDrainFrom(outputSlot))
+		{
+			return 0;
+		}
+		return result;
+	}
+
+	public override void UpdateOutputs()
+	{
+		if (ShouldUpdateOutputs() && ensureOutputsUpdated)
+		{
+			int passthroughAmount = GetPassthroughAmount(-1);
+			if ((Object)(object)outputs[0].connectedTo.Get() != (Object)null)
+			{
+				outputs[0].connectedTo.Get().UpdateFromInput(IsOn() ? passthroughAmount : 0, outputs[0].connectedToSlot);
+			}
+			if ((Object)(object)outputs[1].connectedTo.Get() != (Object)null)
+			{
+				outputs[1].connectedTo.Get().UpdateFromInput((!IsOn()) ? passthroughAmount : 0, outputs[1].connectedToSlot);
+			}
+		}
+	}
+
+	public override bool AllowDrainFrom(int outputSlot)
+	{
+		if (outputSlot == -1)
+		{
+			return true;
+		}
+		if (IsFlickering())
+		{
+			return true;
+		}
+		if (!IsOn())
+		{
+			return outputSlot == 1;
+		}
+		return outputSlot == 0;
+	}
+
+	public override bool WantsPower(int inputIndex)
+	{
+		return inputIndex == 0;
+	}
+}
+
+
+using UnityEngine;
+
+public class RANDSwitch : ElectricalBlocker
+{
+	private bool rand;
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		return GetCurrentEnergy() * (IsOn() ? 1 : 0);
+	}
+
+	public override bool WantsPower(int inputIndex)
+	{
+		if (inputIndex == 0)
+		{
+			return IsOn();
+		}
+		return false;
+	}
+
+	public override void UpdateBlocked()
+	{
+		bool flag = IsOn();
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.Local))
+		{
+			flagsUpdateScope.Set(Flags.On, rand);
+			flagsUpdateScope.Set(Flags.Reserved8, rand);
+		}
+		UpdateHasPower(input1Amount + input2Amount, 1);
+		if (flag != IsOn())
+		{
+			MarkDirty();
+		}
+	}
+
+	public bool RandomRoll()
+	{
+		return Random.Range(0, 2) == 1;
+	}
+
+	public override void UpdateFromInput(int inputAmount, int inputSlot)
+	{
+		if (inputSlot == 1 && inputAmount > 0)
+		{
+			input1Amount = inputAmount;
+			rand = RandomRoll();
+			UpdateBlocked();
+		}
+		if (inputSlot == 2)
+		{
+			if (inputAmount > 0)
+			{
+				rand = false;
+				UpdateBlocked();
+			}
+		}
+		else
+		{
+			base.UpdateFromInput(inputAmount, inputSlot);
+		}
+	}
+}
+
+
+public class FuelElectricGenerator : IOEntity
+{
+	public float electricAmount = 8f;
+}
+
+
+using Oxide.Core;
+using UnityEngine;
+
+public class SolarPanel : IOEntity
+{
+	public class SunUpdateWorkQueue : PersistentObjectWorkQueue<SolarPanel>
+	{
+		protected override void RunJob(SolarPanel entity)
+		{
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0023: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0028: Unknown result type (might be due to invalid IL or missing references)
+			if (!(TimeSince.op_Implicit(entity.lastSunUpdate) < 5f))
+			{
+				entity.lastSunUpdate = TimeSince.op_Implicit(Random.Range(-2f, 0f));
+				entity.SunUpdate();
+			}
+		}
+	}
+
+	public Transform sunSampler;
+
+	public int maximalPowerOutput = 10;
+
+	public float dot_minimum = 0.1f;
+
+	public float dot_maximum = 0.6f;
+
+	[ServerVar(Saved = true)]
+	public static float sunUpdateBudgetMs = 0.05f;
+
+	public static SunUpdateWorkQueue WorkQueue = new SunUpdateWorkQueue();
+
+	private TimeSince lastSunUpdate;
+
+	public override bool IsRootEntity()
+	{
+		return true;
+	}
+
+	public override int MaximalPowerOutput()
+	{
+		return maximalPowerOutput;
+	}
+
+	public override int ConsumptionAmount()
+	{
+		return 0;
+	}
+
+	public override void ServerInit()
+	{
+		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		base.ServerInit();
+		lastSunUpdate = TimeSince.op_Implicit(-4f);
+		((PersistentObjectWorkQueue<SolarPanel>)WorkQueue).Add(this);
+	}
+
+	internal override void DoServerDestroy()
+	{
+		base.DoServerDestroy();
+		((PersistentObjectWorkQueue<SolarPanel>)WorkQueue).Remove(this);
+	}
+
+	public void SunUpdate()
+	{
+		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005f: Unknown result type (might be due to invalid IL or missing references)
+		int num;
+		if (TOD_Sky.Instance.IsNight)
+		{
+			num = 0;
+		}
+		else
+		{
+			Vector3 sunDirection = TOD_Sky.Instance.SunDirection;
+			float num2 = Vector3.Dot(sunSampler.forward, sunDirection);
+			float num3 = Mathf.InverseLerp(dot_minimum, dot_maximum, num2);
+			if (num3 > 0f && !IsVisible(sunSampler.position + sunDirection * 100f, 101f))
+			{
+				num3 = 0f;
+			}
+			num = Mathf.FloorToInt((float)maximalPowerOutput * num3 * base.healthFraction);
+		}
+		bool num4 = currentEnergy != num;
+		currentEnergy = num;
+		if (num4 && Interface.CallHook("OnSolarPanelSunUpdate", (object)this, (object)num) == null)
+		{
+			MarkDirty();
+		}
+	}
+
+	public override int GetPassthroughAmount(int outputSlot = 0)
+	{
+		if (outputSlot != 0)
+		{
+			return 0;
+		}
+		return currentEnergy;
+	}
+}
+
+
+using UnityEngine;
+
+public class SunUpdateWorkQueue : PersistentObjectWorkQueue<SolarPanel>
+{
+	protected override void RunJob(SolarPanel entity)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0023: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
+		if (!(TimeSince.op_Implicit(entity.lastSunUpdate) < 5f))
+		{
+			entity.lastSunUpdate = TimeSince.op_Implicit(Random.Range(-2f, 0f));
+			entity.SunUpdate();
+		}
+	}
+}
+
+
+using System;
+using System.Collections.Generic;
+using Facepunch;
+using Rust;
+using UnityEngine;
+
+public class Igniter : IOEntity
+{
+	[Space]
+	public float IgniteRange = 5f;
+
+	public float IgniteFrequency = 1f;
+
+	public float IgniteStartDelay;
+
+	public Transform LineOfSightEyes;
+
+	public float SelfDamagePerIgnite = 0.5f;
+
+	[Space]
+	public int PowerConsumption = 2;
+
+	public override int ConsumptionAmount()
+	{
+		return PowerConsumption;
+	}
+
+	public override void UpdateFromInput(int inputAmount, int inputSlot)
+	{
+		base.UpdateFromInput(inputAmount, inputSlot);
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		if (inputAmount >= ConsumptionAmount() && CanIgnite())
+		{
+			((FacepunchBehaviour)this).InvokeRepeating((Action)IgniteInRange, IgniteStartDelay, IgniteFrequency);
+			flagsUpdateScope.Set(Flags.On, b: true);
+			return;
+		}
+		if (((FacepunchBehaviour)this).IsInvoking((Action)IgniteInRange))
+		{
+			((FacepunchBehaviour)this).CancelInvoke((Action)IgniteInRange);
+		}
+		flagsUpdateScope.Set(Flags.On, b: false);
+	}
+
+	public override int DesiredPower(int inputIndex = 0)
+	{
+		if (!CanIgnite())
+		{
+			return 0;
+		}
+		return base.DesiredPower(inputIndex);
+	}
+
+	public override void OnRepair()
+	{
+		base.OnRepair();
+		if (CanIgnite())
+		{
+			SendChangedToRoot(forceUpdate: true);
+		}
+	}
+
+	public bool CanIgnite()
+	{
+		return base.healthFraction >= 0.1f;
+	}
+
+	private void IgniteInRange()
+	{
+		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
+		List<BaseEntity> list = Pool.Get<List<BaseEntity>>();
+		Vis.Entities(LineOfSightEyes.position, IgniteRange, list, 1237019409, (QueryTriggerInteraction)2);
+		foreach (BaseEntity item in list)
+		{
+			if (!item.HasFlag(Flags.On) && item.IsVisible(LineOfSightEyes.position))
+			{
+				if (item.isServer && item is BaseOven)
+				{
+					(item as BaseOven).StartCooking();
+				}
+				else if (item.isServer && item is IIgniteable igniteable && igniteable.CanIgnite())
+				{
+					igniteable.Ignite(((Component)this).transform.position);
+				}
+			}
+		}
+		Pool.FreeUnmanaged<BaseEntity>(ref list);
+		Hurt(SelfDamagePerIgnite, DamageType.ElectricShock, this, useProtection: false);
+		if (!CanIgnite())
+		{
+			SendChangedToRoot(forceUpdate: true);
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public class OrientableLightGuide : MonoBehaviour
+{
+	public Transform pivotTransform;
+}
+
+
+using UnityEngine;
+
+public class FlasherLight : IOEntity
+{
+	public EmissionToggle toggler;
+
+	public Light myLight;
+
+	public float flashSpacing = 0.2f;
+
+	public float flashBurstSpacing = 0.5f;
+
+	public float flashOnTime = 0.1f;
+
+	public int numFlashesPerBurst = 5;
+
+	public float maximumLightRenderDistance = 25f;
+
+	public override void ResetState()
+	{
+		base.ResetState();
+	}
+}
+
+
+using UnityEngine;
+
+public class SirenLight : IOEntity
+{
+	public EmissionToggle toggler;
+
+	public GameObject lightObj;
+
+	public float speed;
+
+	public override void ResetState()
+	{
+		base.ResetState();
+	}
+}
+
+
+using System;
+using System.Collections.Generic;
+using ConVar;
+using Facepunch;
+using Oxide.Core;
+using ProtoBuf;
+using UnityEngine;
+
+public class Sprinkler : IOEntity
+{
+	public float SplashFrequency = 1f;
+
+	public Transform Eyes;
+
+	public int WaterPerSplash = 1;
+
+	public float DecayPerSplash = 0.8f;
+
+	public const Flags Flag_Radiation = Flags.Reserved3;
+
+	public TriggerSplashable DynamicObjectsTrigger;
+
+	public static PartialMobileStaticGrid<BaseEntity> SplashableGrid = new PartialMobileStaticGrid<BaseEntity>();
+
+	public ItemDefinition currentFuelType;
+
+	private IOEntity currentFuelSource;
+
+	private HashSet<ISplashable> cachedSplashables = new HashSet<ISplashable>();
+
+	private TimeSince updateSplashableCache;
+
+	private bool forceUpdateSplashables;
+
+	private TimeSince timeSinceFuelTypeRequest;
+
+	private Action DoSplashCB;
+
+	public override bool BlockFluidDraining => (Object)(object)currentFuelSource != (Object)null;
+
+	public override void Save(SaveInfo info)
+	{
+		base.Save(info);
+		if (info.forDisk)
+		{
+			info.msg.sprinkler = Pool.Get<Sprinkler>();
+			info.msg.sprinkler.currentFuelType = (((Object)(object)currentFuelType != (Object)null) ? currentFuelType.itemid : 0);
+		}
+	}
+
+	public override int ConsumptionAmount()
+	{
+		return 2;
+	}
+
+	public override int DesiredPower(int inputIndex = 0)
+	{
+		if (currentEnergy < ConsumptionAmount())
+		{
+			return 0;
+		}
+		return ConsumptionAmount();
+	}
+
+	public override void UpdateHasPower(int inputAmount, int inputSlot)
+	{
+		base.UpdateHasPower(inputAmount, inputSlot);
+		RefreshSprinklerState(inputAmount);
+	}
+
+	public override void IOStateChanged(int inputAmount, int inputSlot)
+	{
+		base.IOStateChanged(inputAmount, inputSlot);
+		if (IsOn() && (Object)(object)currentFuelSource == (Object)null)
+		{
+			SendChangedToRoot(forceUpdate: true);
+		}
+	}
+
+	public override int CalculateCurrentEnergy(int inputAmount, int inputSlot)
+	{
+		return inputAmount;
+	}
+
+	public void DoSplash()
+	{
+		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0032: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0065: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00be: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ec: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ed: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ff: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0104: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0106: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0107: Unknown result type (might be due to invalid IL or missing references)
+		//IL_010b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0110: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0115: Unknown result type (might be due to invalid IL or missing references)
+		//IL_011e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0120: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0127: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0139: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0154: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0158: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0176: Unknown result type (might be due to invalid IL or missing references)
+		//IL_017d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01c5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ca: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ce: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01d8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01dd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0209: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0223: Unknown result type (might be due to invalid IL or missing references)
+		//IL_031f: Unknown result type (might be due to invalid IL or missing references)
+		if ((Object)(object)currentFuelType == (Object)null)
+		{
+			if (TimeSince.op_Implicit(timeSinceFuelTypeRequest) > SplashFrequency * 2f)
+			{
+				timeSinceFuelTypeRequest = TimeSince.op_Implicit(0f);
+				SendChangedToRoot(forceUpdate: true);
+			}
+			return;
+		}
+		TimeWarning val = TimeWarning.New("SprinklerSplash", 0);
+		try
+		{
+			int num = WaterPerSplash;
+			PooledList<ISplashable> val2 = Pool.Get<PooledList<ISplashable>>();
+			try
+			{
+				Vector3 position = Eyes.position;
+				if (TimeSince.op_Implicit(updateSplashableCache) > SplashFrequency * 4f || forceUpdateSplashables)
+				{
+					cachedSplashables.Clear();
+					forceUpdateSplashables = false;
+					updateSplashableCache = TimeSince.op_Implicit(0f);
+					Vector3 up = ((Component)this).transform.up;
+					float sprinklerEyeHeightOffset = Server.sprinklerEyeHeightOffset;
+					float num2 = Vector3.Angle(up, Vector3.up) / 180f;
+					num2 = Mathf.Clamp(num2, 0.2f, 1f);
+					sprinklerEyeHeightOffset *= num2;
+					Vector3 val3 = position + up * (Server.sprinklerRadius * 0.5f);
+					Vector3 val4 = position + up * sprinklerEyeHeightOffset;
+					List<BaseEntity> list = Pool.Get<List<BaseEntity>>();
+					Vector3 val5 = Vector3.Lerp(val3, val4, 0.5f);
+					((Component)DynamicObjectsTrigger).transform.position = val5;
+					Transform transform = ((Component)DynamicObjectsTrigger).transform;
+					Vector3 val6 = val5 - val3;
+					transform.up = ((Vector3)(ref val6)).normalized;
+					SplashableGrid.UpdateMobileEntities();
+					SplashableGrid.Grid.Query(val5.x, val5.z, Server.sprinklerRadius, list);
+					if (list.Count > 0)
+					{
+						Transform transform2 = ((Component)DynamicObjectsTrigger).transform;
+						Vector3 center = DynamicObjectsTrigger.Capsule.center;
+						Bounds val7 = ((Collider)DynamicObjectsTrigger.Capsule).bounds;
+						OBB val8 = default(OBB);
+						((OBB)(ref val8))..ctor(transform2, new Bounds(center, ((Bounds)(ref val7)).extents * 2f));
+						foreach (BaseEntity item in list)
+						{
+							if ((Object)(object)item != (Object)null && ((OBB)(ref val8)).Intersects(item.WorldSpaceBounds()) && CanEverSplashEntity(item, out var foundSplashable2) && item.IsVisible(position))
+							{
+								cachedSplashables.Add(foundSplashable2);
+							}
+						}
+					}
+					Pool.FreeUnmanaged<BaseEntity>(ref list);
+				}
+				foreach (ISplashable cachedSplashable in cachedSplashables)
+				{
+					if (!cachedSplashable.IsUnityNull() && cachedSplashable.WantsSplash(currentFuelType, num))
+					{
+						((List<ISplashable>)(object)val2).Add(cachedSplashable);
+					}
+				}
+				TimeWarning val9 = TimeWarning.New("UpdateDynamicSplashables", 0);
+				try
+				{
+					if (DynamicObjectsTrigger.entityContents != null)
+					{
+						foreach (BaseEntity entityContent in DynamicObjectsTrigger.entityContents)
+						{
+							if (CanEverSplashEntity(entityContent, out var foundSplashable3) && foundSplashable3.WantsSplash(currentFuelType, num))
+							{
+								if (DynamicObjectsTrigger.ShouldCheckLineOfSight(entityContent))
+								{
+									DynamicObjectsTrigger.RecordLineOfSight(entityContent, entityContent.IsVisible(position));
+								}
+								if (DynamicObjectsTrigger.HasLineOfSight(entityContent))
+								{
+									((List<ISplashable>)(object)val2).Add(foundSplashable3);
+								}
+							}
+						}
+					}
+				}
+				finally
+				{
+					((IDisposable)val9)?.Dispose();
+				}
+				if (((List<ISplashable>)(object)val2).Count > 0)
+				{
+					int num3 = num / ((List<ISplashable>)(object)val2).Count;
+					float num4 = (float)(num % ((List<ISplashable>)(object)val2).Count) / (float)((List<ISplashable>)(object)val2).Count;
+					foreach (ISplashable item2 in (List<ISplashable>)(object)val2)
+					{
+						int amount = num3 + ((Random.value < num4) ? 1 : 0);
+						if (!item2.IsUnityNull() && item2.WantsSplash(currentFuelType, amount))
+						{
+							int num5 = item2.DoSplash(currentFuelType, amount);
+							num -= num5;
+							if (num <= 0)
+							{
+								break;
+							}
+						}
+					}
+				}
+				if (DecayPerSplash > 0f)
+				{
+					Hurt(DecayPerSplash);
+				}
+			}
+			finally
+			{
+				((IDisposable)val2)?.Dispose();
+			}
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+		Interface.CallHook("OnSprinklerSplashed", (object)this);
+		bool CanEverSplashEntity(BaseEntity targetEnt, out ISplashable foundSplashable)
+		{
+			foundSplashable = null;
+			if (targetEnt.isClient)
+			{
+				return false;
+			}
+			if (targetEnt is ISplashable splashable)
+			{
+				if (targetEnt is IOEntity entity && IsConnectedTo(entity, IOEntity.backtracking))
+				{
+					return false;
+				}
+				if (targetEnt is BasePlayer && currentFuelType.baseRadioactivity > 0f)
+				{
+					return false;
+				}
+				foundSplashable = splashable;
+				return true;
+			}
+			return false;
+		}
+	}
+
+	public void RefreshSprinklerState()
+	{
+		RefreshSprinklerState(currentEnergy);
+	}
+
+	private void RefreshSprinklerState(int availableFlow)
+	{
+		bool flag = availableFlow >= ConsumptionAmount();
+		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
+		{
+			flagsUpdateScope.Set(Flags.On, flag);
+			flagsUpdateScope.Set(Flags.Reserved3, flag && (Object)(object)currentFuelType != (Object)null && currentFuelType.baseRadioactivity > 0f);
+		}
+		if (DoSplashCB == null)
+		{
+			DoSplashCB = DoSplash;
+		}
+		if (flag)
+		{
+			if (!((FacepunchBehaviour)this).IsInvoking(DoSplashCB))
+			{
+				((FacepunchBehaviour)this).InvokeRandomized(DoSplashCB, SplashFrequency * 0.5f, SplashFrequency, SplashFrequency * 0.2f);
+				forceUpdateSplashables = true;
+			}
+		}
+		else
+		{
+			if (((FacepunchBehaviour)this).IsInvoking(DoSplashCB))
+			{
+				((FacepunchBehaviour)this).CancelInvoke(DoSplashCB);
+			}
+			currentFuelSource = null;
+		}
+	}
+
+	public override void PostServerLoad()
+	{
+		base.PostServerLoad();
+		RefreshSprinklerState();
+	}
+
+	public override void SetFuelType(ItemDefinition def, IOEntity source)
+	{
+		base.SetFuelType(def, source);
+		if ((Object)(object)currentFuelType != (Object)(object)def)
+		{
+			forceUpdateSplashables = true;
+		}
+		currentFuelType = def;
+		currentFuelSource = source;
+		RefreshSprinklerState();
+	}
+
+	public override void Load(LoadInfo info)
+	{
+		base.Load(info);
+		if (info.fromDisk && info.msg.sprinkler != null)
+		{
+			currentFuelType = ItemManager.FindItemDefinition(info.msg.sprinkler.currentFuelType);
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public class TriggerSplashable : TriggerBase
+{
+	public CapsuleCollider Capsule;
+
+	private ListDictionary<BaseEntity, (bool visible, Vector3 lastCheckPos)> visibleState = new ListDictionary<BaseEntity, (bool, Vector3)>();
+
+	internal override GameObject InterestedInObject(GameObject obj)
+	{
+		if (obj.GetComponent<ISplashable>() == null)
+		{
+			return null;
+		}
+		BaseEntity baseEntity = obj.ToBaseEntity();
+		if ((Object)(object)baseEntity == (Object)null || baseEntity.isClient)
+		{
+			return null;
+		}
+		return base.InterestedInObject(obj);
+	}
+
+	internal override void OnEntityLeave(BaseEntity ent)
+	{
+		base.OnEntityLeave(ent);
+		if (visibleState.ContainsKey(ent))
+		{
+			visibleState.Remove(ent);
+		}
+	}
+
+	public bool ShouldCheckLineOfSight(BaseEntity ent)
+	{
+		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+		Vector3 position = ((Component)ent).transform.position;
+		if (visibleState.ContainsKey(ent))
+		{
+			Vector3 val = visibleState[ent].Item2 - position;
+			return ((Vector3)(ref val)).sqrMagnitude > 1f;
+		}
+		return true;
+	}
+
+	public bool HasLineOfSight(BaseEntity ent)
+	{
+		if (visibleState.ContainsKey(ent))
+		{
+			return visibleState[ent].Item1;
+		}
+		return false;
+	}
+
+	public void RecordLineOfSight(BaseEntity ent, bool state)
+	{
+		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		if (visibleState.ContainsKey(ent))
+		{
+			visibleState[ent] = (state, ((Component)ent).transform.position);
+		}
+		else
+		{
+			visibleState.Add(ent, (state, ((Component)ent).transform.position));
+		}
+	}
+}
+
+
+using System;
+using System.Linq;
+using Rust;
+using UnityEngine;
+
+public class TeslaCoil : IOEntity
+{
+	public TargetTrigger targetTrigger;
+
+	public TriggerMovement movementTrigger;
+
+	public float powerToDamageRatio = 2f;
+
+	public float dischargeTickRate = 0.25f;
+
+	public float maxDischargeSelfDamageSeconds = 120f;
+
+	public float maxDamageOutput = 35f;
+
+	public Transform damageEyes;
+
+	public const Flags Flag_WeakShorting = Flags.Reserved1;
+
+	public const Flags Flag_StrongShorting = Flags.Reserved3;
+
+	public int powerForHeavyShorting = 10;
+
+	private float lastDischargeTime;
+
+	public override int ConsumptionAmount()
+	{
+		return Mathf.CeilToInt(maxDamageOutput / powerToDamageRatio);
+	}
+
+	public override int DesiredPower(int inputIndex = 0)
+	{
+		if (!CanDischarge())
+		{
+			return 0;
+		}
+		return Mathf.Clamp(currentEnergy, 0, ConsumptionAmount());
+	}
+
+	public bool CanDischarge()
+	{
+		return base.healthFraction >= 0.1f;
+	}
+
+	public override void UpdateFromInput(int inputAmount, int inputSlot)
+	{
+		base.UpdateFromInput(inputAmount, inputSlot);
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		if (inputAmount > 0 && CanDischarge())
+		{
+			float num = Time.time - lastDischargeTime;
+			if (num < 0f)
+			{
+				num = 0f;
+			}
+			float num2 = Mathf.Min(dischargeTickRate - num, dischargeTickRate);
+			((FacepunchBehaviour)this).InvokeRepeating((Action)Discharge, num2, dischargeTickRate);
+			flagsUpdateScope.Set(Flags.Reserved1, inputAmount < powerForHeavyShorting);
+			flagsUpdateScope.Set(Flags.Reserved3, inputAmount >= powerForHeavyShorting);
+			flagsUpdateScope.Set(Flags.On, b: true);
+		}
+		else
+		{
+			((FacepunchBehaviour)this).CancelInvoke((Action)Discharge);
+			flagsUpdateScope.Set(Flags.Reserved1, b: false);
+			flagsUpdateScope.Set(Flags.Reserved3, b: false);
+			flagsUpdateScope.Set(Flags.On, b: false);
+		}
+	}
+
+	public void Discharge()
+	{
+		//IL_007a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0081: Unknown result type (might be due to invalid IL or missing references)
+		float damageAmount = Mathf.Clamp((float)currentEnergy * powerToDamageRatio, 0f, maxDamageOutput) * dischargeTickRate;
+		lastDischargeTime = Time.time;
+		if (targetTrigger.entityContents != null)
+		{
+			BaseEntity[] array = targetTrigger.entityContents.ToArray();
+			if (array != null)
+			{
+				BaseEntity[] array2 = array;
+				for (int i = 0; i < array2.Length; i++)
+				{
+					BaseCombatEntity component = ((Component)array2[i]).GetComponent<BaseCombatEntity>();
+					if (Object.op_Implicit((Object)(object)component) && component.IsVisible(((Component)damageEyes).transform.position, component.CenterPoint()))
+					{
+						component.OnAttacked(new HitInfo(this, component, DamageType.ElectricShock, damageAmount));
+					}
+				}
+			}
+		}
+		float amount = dischargeTickRate / maxDischargeSelfDamageSeconds * MaxHealth();
+		Hurt(amount, DamageType.ElectricShock, this, useProtection: false);
+		if (!CanDischarge())
+		{
+			SendChangedToRoot(forceUpdate: true);
+		}
+	}
+
+	public override void OnRepair()
+	{
+		base.OnRepair();
+		if (CanDischarge())
+		{
+			SendChangedToRoot(forceUpdate: true);
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public class CableTunnel : IOEntity
+{
+	private const int numChannels = 4;
+
+	private int[] inputAmounts = new int[4];
+
+	public override bool WantsPower(int inputIndex)
+	{
+		return true;
+	}
+
+	public override void IOStateChanged(int inputAmount, int inputSlot)
+	{
+		int num = inputAmounts[inputSlot];
+		inputAmounts[inputSlot] = inputAmount;
+		if (inputAmount != num)
+		{
+			ensureOutputsUpdated = true;
+		}
+		base.IOStateChanged(inputAmount, inputSlot);
+	}
+
+	public override void UpdateOutputs()
+	{
+		if (!ShouldUpdateOutputs() || !ensureOutputsUpdated)
+		{
+			return;
+		}
+		for (int i = 0; i < 4; i++)
+		{
+			IOSlot iOSlot = outputs[i];
+			if ((Object)(object)iOSlot.connectedTo.Get() != (Object)null)
+			{
+				iOSlot.connectedTo.Get().UpdateFromInput(inputAmounts[i], iOSlot.connectedToSlot);
+			}
+		}
+	}
+}
+
+
+public class BranchConfig : IOConfig<ElectricalBranch>
+{
+}
+
+
+public class CommandBlockConfig : IOConfig<CommandBlock>
+{
+	private string _currentCommand;
+}
+
+
+using System;
+using Rust.UI;
+using UnityEngine;
+
+public class CounterConfig : IOConfig<PowerCounter>
+{
+	[SerializeField]
+	private RustInput resetInput;
+
+	[NonSerialized]
+	public float resetTarget;
+}
+
+
+using Rust.UI;
+using UnityEngine;
+using UnityEngine.UI;
+
+public class DigitalClockConfig : IOConfig<DigitalClock>
+{
+	public DigitalClockConfigAlarm alarmPrefab;
+
+	public Transform alarmParent;
+
+	public GameObject placeHolder;
+
+	public Button addButton;
+
+	public RustButton muteButton;
+}
+
+
+using Rust.UI;
+using UnityEngine;
+
+public class DigitalClockConfigAlarm : MonoBehaviour
+{
+	public CanvasGroup canvasGroup;
+
+	public ClockSlider slider;
+
+	public RustButton toggleButton;
+
+	[Space]
+	public GameObject deleteButton;
+
+	private DigitalClockConfig owner;
+
+	private bool deleteButtonHovered;
+
+	public bool Active { get; private set; }
+}
+
+
+using Rust.UI;
+
+public class HBHFConfig : IOConfig<HBHFSensor>
+{
+	public RustButton authButton;
+
+	public RustButton nonAuthButton;
+}
+
+
+using Rust.UI;
+using UnityEngine;
+
+public abstract class IOConfig<T> : UIDialog
+{
+	[Space]
+	public RustInput input;
+
+	public float minValue;
+
+	public float maxValue = 100f;
+}
+
+
+public class SeismicSensorConfig : IOConfig<SeismicSensor>
+{
+}
+
+
+public class TimerConfig : IOConfig<CustomTimerSwitch>
+{
+}
+
+
+using UnityEngine;
+
+public class PoolCueViewModel : BaseViewModel
+{
+	[Tooltip("One cue per seat, all parented to pool_cue_root. Only the local player's own cue is left active.")]
+	[SerializeField]
+	private GameObject[] seatCues;
+
+	public void ShowSeatCue(int seat)
+	{
+		ShowSeatCue(seatCues, seat);
+	}
+
+	public static void ShowSeatCue(GameObject[] cues, int seat)
+	{
+		for (int i = 0; i < cues.Length; i++)
+		{
+			if ((Object)(object)cues[i] != (Object)null)
+			{
+				cues[i].SetActive(i == seat);
+			}
+		}
+	}
+}
+
+
+using System;
+using System.Collections.Generic;
+using Facepunch;
+using ProtoBuf;
+using UnityEngine;
+
 public class PoolTableGameController
 {
 	public enum GameState
@@ -790,8 +3155,8 @@ public class PooltableMountableAnimationSubsystem : ChildAnimatorSubSystem, INot
 	[SerializeField]
 	private bool hitUpperBodyOnly = true;
 
-	[SerializeField]
 	[Tooltip("Played full body when the player mounts - the 3p equivalent of the viewmodel deploy.")]
+	[SerializeField]
 	private AnimationClip StartClip;
 
 	[Tooltip("Blend in/out time for the one shot clips. The blend out runs past the end of the clip, so it never unwinds the follow through.")]
@@ -833,8 +3198,8 @@ public class UI_PoolTable : UIDialog, IShadowGroupVisibility
 	[SerializeField]
 	private GameObject cancelInstruction;
 
-	[SerializeField]
 	[Header("Players")]
+	[SerializeField]
 	private RustText localPlayerNameText;
 
 	[SerializeField]
@@ -930,6 +3295,41 @@ public class DynamicDirtLayerController : MonoBehaviour, IClientComponent, ICust
 	public float Amount = 0.5f;
 
 	public Texture DirtTexture;
+}
+
+
+using UnityEngine;
+
+public class TattooStoolMountable : BaseMountable
+{
+	public GameObject TattooGunModel;
+
+	private TattooChair chair;
+
+	public TattooChair Chair
+	{
+		get
+		{
+			if ((Object)(object)chair == (Object)null)
+			{
+				chair = GetParentEntity() as TattooChair;
+			}
+			return chair;
+		}
+	}
+
+	public override void OnPlayerMounted()
+	{
+		base.OnPlayerMounted();
+		Chair.TryStartTattooSession();
+	}
+
+	public override void OnPlayerDismounted(BasePlayer player)
+	{
+		base.OnPlayerDismounted(player);
+		Chair.GetMounted()?.RequestEndTattooSession();
+		Chair.UpdateTattooSessionFlag();
+	}
 }
 
 
@@ -1202,8 +3602,8 @@ public class NPCVendingOrder : ScriptableObject
 
 		public bool currencyAsBP;
 
-		[Tooltip("Most units of this order the machine will hold, both when the orders are installed and when it refills. Leave at -1 to use the machine's own Starting Stock.")]
 		[FormerlySerializedAs("initialStock")]
+		[Tooltip("Most units of this order the machine will hold, both when the orders are installed and when it refills. Leave at -1 to use the machine's own Starting Stock.")]
 		public int maxStock = -1;
 
 		public int refillAmount = 1;
@@ -1228,8 +3628,8 @@ public class NPCVendingOrder : ScriptableObject
 		[Tooltip("Maximum price for the currency item")]
 		public int maxPrice;
 
-		[Range(0f, 1f)]
 		[Tooltip("Chance for a very low price to occur (0 to 1)")]
+		[Range(0f, 1f)]
 		public float veryLowPriceChance;
 
 		[Tooltip("Minimum very low price")]
@@ -1334,8 +3734,8 @@ public class Entry
 
 	public bool currencyAsBP;
 
-	[Tooltip("Most units of this order the machine will hold, both when the orders are installed and when it refills. Leave at -1 to use the machine's own Starting Stock.")]
 	[FormerlySerializedAs("initialStock")]
+	[Tooltip("Most units of this order the machine will hold, both when the orders are installed and when it refills. Leave at -1 to use the machine's own Starting Stock.")]
 	public int maxStock = -1;
 
 	public int refillAmount = 1;
@@ -1364,8 +3764,8 @@ public struct EntryRandom
 	[Tooltip("Maximum price for the currency item")]
 	public int maxPrice;
 
-	[Range(0f, 1f)]
 	[Tooltip("Chance for a very low price to occur (0 to 1)")]
+	[Range(0f, 1f)]
 	public float veryLowPriceChance;
 
 	[Tooltip("Minimum very low price")]
@@ -2553,8 +4953,8 @@ public class UI_VendingMachineAdminDialog : UIDialog
 	[SerializeField]
 	private FlexTransition transition;
 
-	[SerializeField]
 	[Space]
+	[SerializeField]
 	private UI_TagToggle droneAccessTag;
 
 	[SerializeField]
@@ -2997,6 +5397,17 @@ public class ElectricWaterWheel : IOEntity
 			WaterWheelMountable entity = (WaterWheelMountable)child;
 			waterWheelMountableRef.Set(entity);
 		}
+	}
+
+	public override void ResetState()
+	{
+		base.ResetState();
+		waterWheelMountableRef = default(EntityRef<WaterWheelMountable>);
+		wwm = null;
+		fetchedWaterInfo = false;
+		isInWater = false;
+		topology = 0;
+		_waterAlignmentCached = false;
 	}
 
 	public void GetWaterInfo()
@@ -4819,6 +7230,7 @@ public class ArcadeNetworkTrigger : TriggerBase
 }
 
 
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -4836,6 +7248,7 @@ public class BaseArcadeGame : BaseMonoBehaviour
 
 	public int frameRate = 30;
 
+	[NonSerialized]
 	public Dictionary<uint, ArcadeEntity> activeArcadeEntities = new Dictionary<uint, ArcadeEntity>();
 
 	public Sprite[] spriteManifest;
@@ -5204,6 +7617,7 @@ public class TextArcadeEntity : ArcadeEntity
 }
 
 
+using System;
 using System.Collections.Generic;
 using Facepunch;
 using ProtoBuf;
@@ -5211,6 +7625,7 @@ using UnityEngine;
 
 public class HeadEntity : BaseEntity
 {
+	[NonSerialized]
 	public HeadData CurrentTrophyData;
 
 	private const Wearable.OccupationSlots HeadMask = Wearable.OccupationSlots.HeadTop | Wearable.OccupationSlots.Face | Wearable.OccupationSlots.HeadBack | Wearable.OccupationSlots.Mouth | Wearable.OccupationSlots.Eyes;
@@ -6844,8 +9259,8 @@ public class JunkPileWater : JunkPile, IBudgetedFloatingEntity, IDestroyableOnPl
 
 	public static JunkpileWaterWorkQueue junkpileWaterWorkQueue = new JunkpileWaterWorkQueue();
 
-	[Help("How many milliseconds to budget for processing junk pile updates per frame")]
 	[ServerVar]
+	[Help("How many milliseconds to budget for processing junk pile updates per frame")]
 	public static float framebudgetms = 0.05f;
 
 	public Transform[] buoyancyPoints;
@@ -7227,10 +9642,13 @@ public class DeliveryDrone : Drone
 
 	public GameObjectRef mapMarkerPrefab;
 
+	[NonSerialized]
 	public EntityRef<Marketplace> sourceMarketplace;
 
+	[NonSerialized]
 	public EntityRef<MarketTerminal> sourceTerminal;
 
+	[NonSerialized]
 	public EntityRef<VendingMachine> targetVendingMachine;
 
 	public State _state;
@@ -9518,7 +11936,7 @@ using Facepunch;
 using ProtoBuf;
 using Rust;
 
-public class PhotoEntity : ImageStorageEntity, IUGCBrowserEntity
+public class PhotoEntity : ImageStorageEntity, IUGCBrowserEntity, ICensorableContent
 {
 	public ulong PhotographerSteamId { get; private set; }
 
@@ -10924,14 +13342,14 @@ public class NeonMeshPaintableSource : MeshPaintableSource
 
 	public override Color32[] UpdateFrom(Texture2D input)
 	{
-		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0065: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0072: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0077: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0084: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0089: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0085: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0097: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009c: Unknown result type (might be due to invalid IL or missing references)
 		Init();
 		Color32[] pixels = input.GetPixels32();
 		texture.SetPixels32(pixels);
@@ -11672,6 +14090,7 @@ public class HalloweenDungeon : BasePortal
 {
 	public GameObjectRef dungeonPrefab;
 
+	[NonSerialized]
 	public EntityRef<ProceduralDynamicDungeon> dungeonInstance;
 
 	[ServerVar(Help = "Population active on the server", ShowInAdminUI = true)]
@@ -13489,17 +15908,16 @@ public class NPCApartmentSecurity : NPCTalking
 	{
 		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0008: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0079: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
 		if (doPayment)
 		{
 			ItemDefinition itemDefinition = ItemManager.FindItemDefinition("scrap");
 			int num = 50;
-			if (player.inventory.GetAmount(itemDefinition) < num)
+			if (!player.inventory.TryTake(itemDefinition.itemid, num))
 			{
 				player.ChatMessage($"You need {num} scrap");
 				return;
 			}
-			player.inventory.Take(null, itemDefinition.itemid, num);
 		}
 		List<TimerSwitch> list = Pool.Get<List<TimerSwitch>>();
 		Vis.Entities(position, 10f, list, -1, (QueryTriggerInteraction)2);
@@ -13522,14 +15940,9 @@ public class NPCApartmentSecurity : NPCTalking
 		}
 		ItemDefinition itemDefinition = ItemManager.FindItemDefinition("scrap");
 		int masterkeyprice = ApartmentCommands.masterkeyprice;
-		if (player.inventory.GetAmount(itemDefinition) < masterkeyprice)
-		{
-			return;
-		}
 		ItemDefinition masterKey = ItemManager.Items.MasterKey;
-		if (!((Object)(object)masterKey == (Object)null))
+		if (!((Object)(object)masterKey == (Object)null) && player.inventory.TryTake(itemDefinition.itemid, masterkeyprice))
 		{
-			player.inventory.Take(null, itemDefinition.itemid, masterkeyprice);
 			Item item = ItemManager.Create(masterKey, 1, 0uL, isServerSide: true, 0uL);
 			if (item != null)
 			{
@@ -15730,49 +18143,6 @@ public class ch47Animator : MonoBehaviour
 }
 
 
-using UnityEngine;
-
-public class rottest : MonoBehaviour
-{
-	public Transform turretBase;
-
-	public Vector3 aimDir;
-
-	private void Start()
-	{
-	}
-
-	private void Update()
-	{
-		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
-		aimDir = new Vector3(0f, 45f * Mathf.Sin(Time.time * 6f), 0f);
-		UpdateAiming();
-	}
-
-	public void UpdateAiming()
-	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0039: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
-		if (!(aimDir == Vector3.zero))
-		{
-			Quaternion val = Quaternion.Euler(0f, aimDir.y, 0f);
-			if (((Component)this).transform.localRotation != val)
-			{
-				((Component)this).transform.localRotation = Quaternion.Lerp(((Component)this).transform.localRotation, val, Time.deltaTime * 8f);
-			}
-		}
-	}
-}
-
-
 using System;
 using System.Collections.Generic;
 using ProtoBuf;
@@ -16687,12 +19057,14 @@ public class PathInterestNode : MonoBehaviour, IAIPathInterestNode
 }
 
 
+using System;
 using UnityEngine;
 
 public class PathSpeedZone : MonoBehaviour, IAIPathSpeedZone
 {
 	public Bounds bounds;
 
+	[NonSerialized]
 	public OBB obbBounds;
 
 	public float maxVelocityPerSec = 5f;
@@ -18286,10 +20658,13 @@ public class DiggableEntityLoot : ScriptableObject
 
 		public ulong Skin;
 
+		[NonSerialized]
 		public float? Condition;
 
+		[NonSerialized]
 		public ItemOwnershipShare? Owner;
 
+		[NonSerialized]
 		public ulong? UID;
 	}
 
@@ -18368,10 +20743,13 @@ public struct ItemEntry
 
 	public ulong Skin;
 
+	[NonSerialized]
 	public float? Condition;
 
+	[NonSerialized]
 	public ItemOwnershipShare? Owner;
 
+	[NonSerialized]
 	public ulong? UID;
 }
 
@@ -19103,6 +21481,16 @@ public class SprayCanSpray_Decal : SprayCanSpray, ICustomMaterialReplacer, IProp
 }
 
 
+using UnityEngine;
+
+public class TattooGunViewmodelAudio : MonoBehaviour, IClientComponent
+{
+	public SoundDefinition deploySound;
+
+	public SoundDefinition unequipSound;
+}
+
+
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -19820,8 +22208,10 @@ public class ChainsawAudioAdvanced : FacepunchBehaviour, IClientComponent
 
 		public Sound loop;
 
+		[NonSerialized]
 		public SoundModulation.Modulator gainMod;
 
+		[NonSerialized]
 		public SoundModulation.Modulator pitchMod;
 	}
 
@@ -19883,8 +22273,10 @@ public class SoundLayer
 
 	public Sound loop;
 
+	[NonSerialized]
 	public SoundModulation.Modulator gainMod;
 
+	[NonSerialized]
 	public SoundModulation.Modulator pitchMod;
 }
 
@@ -20247,8 +22639,8 @@ using UnityEngine.UI;
 
 public class HomingLauncherUIDialog : UIDialog
 {
-	[SerializeField]
 	[Header("Homing Launcher")]
+	[SerializeField]
 	private Canvas canvas;
 
 	[SerializeField]
@@ -20651,182 +23043,6 @@ public class AICoverPoint : AIPoint
 }
 
 
-using UnityEngine;
-
-public class AICoverPointTool : MonoBehaviour
-{
-	private struct TestResult
-	{
-		public Vector3 Position;
-
-		public bool Valid;
-
-		public bool Forward;
-
-		public bool Right;
-
-		public bool Backward;
-
-		public bool Left;
-	}
-
-	[ContextMenu("Place Cover Points")]
-	public void PlaceCoverPoints()
-	{
-		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0046: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008b: Unknown result type (might be due to invalid IL or missing references)
-		foreach (Transform item in ((Component)this).transform)
-		{
-			Object.DestroyImmediate((Object)(object)((Component)item).gameObject);
-		}
-		Vector3 pos = default(Vector3);
-		((Vector3)(ref pos))..ctor(((Component)this).transform.position.x - 50f, ((Component)this).transform.position.y, ((Component)this).transform.position.z - 50f);
-		for (int i = 0; i < 50; i++)
-		{
-			for (int j = 0; j < 50; j++)
-			{
-				TestResult result = TestPoint(pos);
-				if (result.Valid)
-				{
-					PlacePoint(result);
-				}
-				pos.x += 2f;
-			}
-			pos.x -= 100f;
-			pos.z += 2f;
-		}
-	}
-
-	private TestResult TestPoint(Vector3 pos)
-	{
-		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0081: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ae: Unknown result type (might be due to invalid IL or missing references)
-		pos.y += 0.5f;
-		TestResult result = default(TestResult);
-		result.Position = pos;
-		if (HitsCover(new Ray(pos, Vector3.forward), 1218519041, 1f))
-		{
-			result.Forward = true;
-			result.Valid = true;
-		}
-		if (HitsCover(new Ray(pos, Vector3.right), 1218519041, 1f))
-		{
-			result.Right = true;
-			result.Valid = true;
-		}
-		if (HitsCover(new Ray(pos, Vector3.back), 1218519041, 1f))
-		{
-			result.Backward = true;
-			result.Valid = true;
-		}
-		if (HitsCover(new Ray(pos, Vector3.left), 1218519041, 1f))
-		{
-			result.Left = true;
-			result.Valid = true;
-		}
-		return result;
-	}
-
-	private void PlacePoint(TestResult result)
-	{
-		//IL_000a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0023: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005a: Unknown result type (might be due to invalid IL or missing references)
-		if (result.Forward)
-		{
-			PlacePoint(result.Position, Vector3.forward);
-		}
-		if (result.Right)
-		{
-			PlacePoint(result.Position, Vector3.right);
-		}
-		if (result.Backward)
-		{
-			PlacePoint(result.Position, Vector3.back);
-		}
-		if (result.Left)
-		{
-			PlacePoint(result.Position, Vector3.left);
-		}
-	}
-
-	private void PlacePoint(Vector3 pos, Vector3 dir)
-	{
-		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
-		AICoverPoint aICoverPoint = new GameObject("CP").AddComponent<AICoverPoint>();
-		((Component)aICoverPoint).transform.position = pos;
-		((Component)aICoverPoint).transform.forward = dir;
-		((Component)aICoverPoint).transform.SetParent(((Component)this).transform);
-	}
-
-	public bool HitsCover(Ray ray, int layerMask, float maxDistance)
-	{
-		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
-		if (Vector3Ex.IsNaNOrInfinity(((Ray)(ref ray)).origin))
-		{
-			return false;
-		}
-		if (Vector3Ex.IsNaNOrInfinity(((Ray)(ref ray)).direction))
-		{
-			return false;
-		}
-		if (((Ray)(ref ray)).direction == Vector3.zero)
-		{
-			return false;
-		}
-		if (GamePhysics.Trace(ray, 0f, out var _, maxDistance, layerMask, (QueryTriggerInteraction)0))
-		{
-			return true;
-		}
-		return false;
-	}
-}
-
-
-using UnityEngine;
-
-private struct TestResult
-{
-	public Vector3 Position;
-
-	public bool Valid;
-
-	public bool Forward;
-
-	public bool Right;
-
-	public bool Backward;
-
-	public bool Left;
-}
-
-
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -20930,6 +23146,7 @@ public class AIInformationCellContents<T> where T : AIPoint
 }
 
 
+using System;
 using UnityEngine;
 
 public class AIInformationGrid : MonoBehaviour
@@ -20938,6 +23155,7 @@ public class AIInformationGrid : MonoBehaviour
 
 	public Bounds BoundingBox;
 
+	[NonSerialized]
 	public AIInformationCell[] Cells;
 
 	private Vector3 origin;
@@ -21174,21 +23392,10 @@ public class AIInformationGrid : MonoBehaviour
 }
 
 
-using UnityEngine;
-
-public class AIInformationGridTester : MonoBehaviour
-{
-	public AIInformationGrid Grid;
-
-	public float Range = 10f;
-}
-
-
 using System;
 using System.Collections.Generic;
 using ConVar;
 using Rust.Ai.Gen2;
-using Unity.AI.Navigation;
 using UnityEngine;
 using UnityEngine.AI;
 
@@ -21211,8 +23418,6 @@ public class AIInformationZone : BaseMonoBehaviour, IServerComponent, IFlattenKe
 	private AICoverPoint[] coverPointArray;
 
 	private AIMovePoint[] movePointArray;
-
-	public List<NavMeshLink> navMeshLinks = new List<NavMeshLink>();
 
 	public List<AIMovePointPath> paths = new List<AIMovePointPath>();
 
@@ -21702,10 +23907,8 @@ public class AIInformationZone : BaseMonoBehaviour, IServerComponent, IFlattenKe
 			AddMovePoint(point2);
 		}
 		RefreshPointArrays();
-		NavMeshLink[] componentsInChildren3 = ((Component)((Component)this).transform).GetComponentsInChildren<NavMeshLink>(true);
-		navMeshLinks.AddRange(componentsInChildren3);
-		AIMovePointPath[] componentsInChildren4 = ((Component)((Component)this).transform).GetComponentsInChildren<AIMovePointPath>();
-		paths.AddRange(componentsInChildren4);
+		AIMovePointPath[] componentsInChildren3 = ((Component)((Component)this).transform).GetComponentsInChildren<AIMovePointPath>();
+		paths.AddRange(componentsInChildren3);
 	}
 
 	private void RefreshPointArrays()
@@ -22097,31 +24300,10 @@ public class AIInformationZone : BaseMonoBehaviour, IServerComponent, IFlattenKe
 		}
 		return coverPointsInRange;
 	}
-
-	public NavMeshLink GetClosestNavMeshLink(Vector3 pos)
-	{
-		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
-		NavMeshLink result = null;
-		float num = float.PositiveInfinity;
-		foreach (NavMeshLink navMeshLink in navMeshLinks)
-		{
-			float num2 = Vector3.Distance(((Component)navMeshLink).gameObject.transform.position, pos);
-			if (num2 < num)
-			{
-				result = navMeshLink;
-				num = num2;
-				if (num2 < 0.25f)
-				{
-					break;
-				}
-			}
-		}
-		return result;
-	}
 }
 
 
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -22134,8 +24316,10 @@ public class AIMovePoint : AIPoint
 		public AIMovePoint target;
 	}
 
+	[NonSerialized]
 	public ListDictionary<AIMovePoint, float> distances = new ListDictionary<AIMovePoint, float>();
 
+	[NonSerialized]
 	public ListDictionary<AICoverPoint, float> distancesToCover = new ListDictionary<AICoverPoint, float>();
 
 	public float radius = 1f;
@@ -22450,210 +24634,6 @@ public class AIPoint : BaseMonoBehaviour, IServerComponent
 		{
 			ClearUsed();
 		}
-	}
-}
-
-
-using UnityEngine;
-
-public class AITraversalArea : TriggerBase
-{
-	public Transform entryPoint1;
-
-	public Transform entryPoint2;
-
-	public AITraversalWaitPoint[] waitPoints;
-
-	public Bounds movementArea;
-
-	public Transform activeEntryPoint;
-
-	public float nextFreeTime;
-
-	public void OnValidate()
-	{
-		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
-		((Bounds)(ref movementArea)).center = ((Component)this).transform.position;
-	}
-
-	public override GameObject InterestedInObject(GameObject obj)
-	{
-		obj = base.InterestedInObject(obj);
-		if ((Object)(object)obj == (Object)null)
-		{
-			return null;
-		}
-		BaseEntity baseEntity = obj.ToBaseEntity();
-		if ((Object)(object)baseEntity == (Object)null)
-		{
-			return null;
-		}
-		if (baseEntity.isClient)
-		{
-			return null;
-		}
-		if (!baseEntity.IsNpc)
-		{
-			return null;
-		}
-		return ((Component)baseEntity).gameObject;
-	}
-
-	public bool CanTraverse(BaseEntity ent)
-	{
-		return Time.time > nextFreeTime;
-	}
-
-	public Transform GetClosestEntry(Vector3 position)
-	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
-		float num = Vector3.Distance(position, entryPoint1.position);
-		float num2 = Vector3.Distance(position, entryPoint2.position);
-		if (num < num2)
-		{
-			return entryPoint1;
-		}
-		return entryPoint2;
-	}
-
-	public Transform GetFarthestEntry(Vector3 position)
-	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
-		float num = Vector3.Distance(position, entryPoint1.position);
-		float num2 = Vector3.Distance(position, entryPoint2.position);
-		if (num > num2)
-		{
-			return entryPoint1;
-		}
-		return entryPoint2;
-	}
-
-	public void SetBusyFor(float dur = 1f)
-	{
-		nextFreeTime = Time.time + dur;
-	}
-
-	public bool CanUse(Vector3 dirFrom)
-	{
-		return Time.time > nextFreeTime;
-	}
-
-	public override void OnEntityEnter(BaseEntity ent)
-	{
-		base.OnEntityEnter(ent);
-	}
-
-	public AITraversalWaitPoint GetEntryPointNear(Vector3 pos)
-	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006c: Unknown result type (might be due to invalid IL or missing references)
-		Vector3 position = GetClosestEntry(pos).position;
-		Vector3 position2 = GetFarthestEntry(pos).position;
-		_ = new BaseEntity[1];
-		AITraversalWaitPoint result = null;
-		float num = 0f;
-		AITraversalWaitPoint[] array = waitPoints;
-		foreach (AITraversalWaitPoint aITraversalWaitPoint in array)
-		{
-			if (aITraversalWaitPoint.Occupied())
-			{
-				continue;
-			}
-			Vector3 position3 = ((Component)aITraversalWaitPoint).transform.position;
-			float num2 = Vector3.Distance(position, position3);
-			if (!(Vector3.Distance(position2, position3) < num2))
-			{
-				float num3 = Vector3.Distance(position3, pos);
-				float num4 = (1f - Mathf.InverseLerp(0f, 20f, num3)) * 100f;
-				if (num4 > num)
-				{
-					num = num4;
-					result = aITraversalWaitPoint;
-				}
-			}
-		}
-		return result;
-	}
-
-	public bool EntityFilter(BaseEntity ent)
-	{
-		if (ent.IsNpc)
-		{
-			return ent.isServer;
-		}
-		return false;
-	}
-
-	public override void OnEntityLeave(BaseEntity ent)
-	{
-		base.OnEntityLeave(ent);
-	}
-
-	public void OnDrawGizmos()
-	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0048: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0070: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d0: Unknown result type (might be due to invalid IL or missing references)
-		Gizmos.color = Color.magenta;
-		Gizmos.DrawCube(entryPoint1.position + Vector3.up * 0.125f, new Vector3(0.5f, 0.25f, 0.5f));
-		Gizmos.DrawCube(entryPoint2.position + Vector3.up * 0.125f, new Vector3(0.5f, 0.25f, 0.5f));
-		Gizmos.color = new Color(0.2f, 1f, 0.2f, 0.5f);
-		Gizmos.DrawCube(((Bounds)(ref movementArea)).center, ((Bounds)(ref movementArea)).size);
-		Gizmos.color = Color.magenta;
-		AITraversalWaitPoint[] array = waitPoints;
-		for (int i = 0; i < array.Length; i++)
-		{
-			GizmosUtil.DrawCircleY(((Component)array[i]).transform.position, 0.5f);
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public class AITraversalWaitPoint : MonoBehaviour
-{
-	public float nextFreeTime;
-
-	public bool Occupied()
-	{
-		return Time.time > nextFreeTime;
-	}
-
-	public void Occupy(float dur = 1f)
-	{
-		nextFreeTime = Time.time + dur;
 	}
 }
 
@@ -23885,12 +25865,14 @@ public class BirdFlockAudio : MonoBehaviour, IClientComponent
 }
 
 
+using System;
 using UnityEngine;
 
 public class BirdFlockSwarm : MonoBehaviour, IClientComponent
 {
 	public BirdGrouping.BirdType[] birdTypes;
 
+	[NonSerialized]
 	public BirdGrouping[] birdGroupings;
 }
 
@@ -23966,8 +25948,8 @@ public class BirdGrouping : IDisposable
 		[Tooltip("How much faster a bird can fly and turn at the height of a dart.")]
 		public float dartSpeedMultiplier;
 
-		[Tooltip("How far the birds spread while the flock is over an interest point, as a multiple of their usual spots.")]
 		[Header("Interested")]
+		[Tooltip("How far the birds spread while the flock is over an interest point, as a multiple of their usual spots.")]
 		public float interestedSpread;
 
 		[Tooltip("Seconds between one bird's darts while the flock is over an interest point, rolled each time.")]
@@ -24000,8 +25982,8 @@ public class BirdGrouping : IDisposable
 		[Tooltip("How hard a bird matches the entity's velocity, per metre per second it is off. Keeps the flock with an entity that flies off somewhere, rather than trailing or circling it.")]
 		public float anchorVelocityWeight;
 
-		[Tooltip("How much faster the birds can fly and turn while fleeing. Needs to keep up with the entity's flee speed.")]
 		[Header("Fleeing")]
+		[Tooltip("How much faster the birds can fly and turn while fleeing. Needs to keep up with the entity's flee speed.")]
 		public float fleeSpeedMultiplier;
 
 		[Tooltip("Gap between birds along each arm of the V the flock flees in, in metres.")]
@@ -24013,8 +25995,8 @@ public class BirdGrouping : IDisposable
 		[Tooltip("How far a fleeing bird can stray from its place in the V, in metres. Low holds a crisper shape.")]
 		public float fleeLeashRadius;
 
-		[Tooltip("Wing beat speed at the steepest climb, as a multiple of the material's level flight speed.")]
 		[Header("Wing Beat")]
+		[Tooltip("Wing beat speed at the steepest climb, as a multiple of the material's level flight speed.")]
 		public float flapRateClimbing;
 
 		[Tooltip("Wing beat speed at the steepest dive, as a multiple of the material's level flight speed. Low reads as a glide.")]
@@ -24026,9 +26008,9 @@ public class BirdGrouping : IDisposable
 		[Tooltip("How much one bird's wing beat speed differs from another's, as a fraction either side. Stops a flock drifting into flapping in step.")]
 		public float flapRateVariance;
 
+		[Header("Gliding")]
 		[Tooltip("Where the wings are held in a glide, from -1 fully down to 1 fully up.")]
 		[Range(-1f, 1f)]
-		[Header("Gliding")]
 		public float glideWingHeight;
 
 		[Tooltip("How steep a descent has a bird glide down it instead of flapping, from 0 for any descent to 1 for only the steepest dive.")]
@@ -24044,8 +26026,8 @@ public class BirdGrouping : IDisposable
 		[Tooltip("How hard a gliding bird sinks. The flapping after climbs it back up, so level flight swoops.")]
 		public float glideSink;
 
-		[Tooltip("How far ahead a bird looks for something to fly into, in metres.")]
 		[Header("Obstacles")]
+		[Tooltip("How far ahead a bird looks for something to fly into, in metres.")]
 		public float lookAheadDistance;
 
 		public float obstacleWeight;
@@ -24476,8 +26458,8 @@ public struct BirdType
 	[Tooltip("How much faster a bird can fly and turn at the height of a dart.")]
 	public float dartSpeedMultiplier;
 
-	[Tooltip("How far the birds spread while the flock is over an interest point, as a multiple of their usual spots.")]
 	[Header("Interested")]
+	[Tooltip("How far the birds spread while the flock is over an interest point, as a multiple of their usual spots.")]
 	public float interestedSpread;
 
 	[Tooltip("Seconds between one bird's darts while the flock is over an interest point, rolled each time.")]
@@ -24510,8 +26492,8 @@ public struct BirdType
 	[Tooltip("How hard a bird matches the entity's velocity, per metre per second it is off. Keeps the flock with an entity that flies off somewhere, rather than trailing or circling it.")]
 	public float anchorVelocityWeight;
 
-	[Tooltip("How much faster the birds can fly and turn while fleeing. Needs to keep up with the entity's flee speed.")]
 	[Header("Fleeing")]
+	[Tooltip("How much faster the birds can fly and turn while fleeing. Needs to keep up with the entity's flee speed.")]
 	public float fleeSpeedMultiplier;
 
 	[Tooltip("Gap between birds along each arm of the V the flock flees in, in metres.")]
@@ -24523,8 +26505,8 @@ public struct BirdType
 	[Tooltip("How far a fleeing bird can stray from its place in the V, in metres. Low holds a crisper shape.")]
 	public float fleeLeashRadius;
 
-	[Tooltip("Wing beat speed at the steepest climb, as a multiple of the material's level flight speed.")]
 	[Header("Wing Beat")]
+	[Tooltip("Wing beat speed at the steepest climb, as a multiple of the material's level flight speed.")]
 	public float flapRateClimbing;
 
 	[Tooltip("Wing beat speed at the steepest dive, as a multiple of the material's level flight speed. Low reads as a glide.")]
@@ -24536,9 +26518,9 @@ public struct BirdType
 	[Tooltip("How much one bird's wing beat speed differs from another's, as a fraction either side. Stops a flock drifting into flapping in step.")]
 	public float flapRateVariance;
 
+	[Header("Gliding")]
 	[Tooltip("Where the wings are held in a glide, from -1 fully down to 1 fully up.")]
 	[Range(-1f, 1f)]
-	[Header("Gliding")]
 	public float glideWingHeight;
 
 	[Tooltip("How steep a descent has a bird glide down it instead of flapping, from 0 for any descent to 1 for only the steepest dive.")]
@@ -24554,8 +26536,8 @@ public struct BirdType
 	[Tooltip("How hard a gliding bird sinks. The flapping after climbs it back up, so level flight swoops.")]
 	public float glideSink;
 
-	[Tooltip("How far ahead a bird looks for something to fly into, in metres.")]
 	[Header("Obstacles")]
+	[Tooltip("How far ahead a bird looks for something to fly into, in metres.")]
 	public float lookAheadDistance;
 
 	public float obstacleWeight;
@@ -25257,12 +27239,14 @@ public class BirdInterestZone : MonoBehaviour, IServerComponent
 }
 
 
+using System;
 using UnityEngine;
 
 public class CrabSwarm : MonoBehaviour, IClientComponent
 {
 	public CrabGrouping.CrabType[] crabTypes;
 
+	[NonSerialized]
 	public CrabGrouping[] crabGroupings;
 
 	[Tooltip("Media capture only. Skips the swarm sim and draws a single crab sat on the entity, so it moves exactly like the entity does.")]
@@ -25320,8 +27304,8 @@ public class CrabGrouping : IDisposable
 		[Tooltip("Random variation in how long a crab dawdles before setting off after the entity, in seconds. Stops the swarm surging as one block.")]
 		public Vector2 catchUpDelayRange;
 
-		[Tooltip("How far a crab travels in one trip, as a fraction of the swarm radius. Picked randomly per trip.")]
 		[Header("Wandering")]
+		[Tooltip("How far a crab travels in one trip, as a fraction of the swarm radius. Picked randomly per trip.")]
 		public Vector2 wanderDistanceRange;
 
 		[Tooltip("How long a crab sits still after finishing a trip, in seconds. Higher means a calmer swarm.")]
@@ -25343,8 +27327,8 @@ public class CrabGrouping : IDisposable
 		[Tooltip("How far a fleeing crab may stray outside the swarm radius, as a multiplier. It wanders back in once it calms down.")]
 		public float startleBoundsMultiplier;
 
-		[Tooltip("Speed at which the walk animation reaches full blend. Below this the legs scale down, at 0 speed the crab is still.")]
 		[Header("Animation")]
+		[Tooltip("Speed at which the walk animation reaches full blend. Below this the legs scale down, at 0 speed the crab is still.")]
 		public float fullAnimationSpeed;
 
 		[Tooltip("How quickly the walk animation blends in and out as the crab starts and stops.")]
@@ -25355,8 +27339,8 @@ public class CrabGrouping : IDisposable
 
 		public float maxScale;
 
-		[Tooltip("Each crab picks a random point along this, applied where the material's colour mask is white.")]
 		[Header("Tint")]
+		[Tooltip("Each crab picks a random point along this, applied where the material's colour mask is white.")]
 		public Gradient tintRange;
 
 		[Tooltip("Replaces the gradient for the odd crab, eg a rare blue one.")]
@@ -25648,8 +27632,8 @@ public struct CrabType
 	[Tooltip("Random variation in how long a crab dawdles before setting off after the entity, in seconds. Stops the swarm surging as one block.")]
 	public Vector2 catchUpDelayRange;
 
-	[Tooltip("How far a crab travels in one trip, as a fraction of the swarm radius. Picked randomly per trip.")]
 	[Header("Wandering")]
+	[Tooltip("How far a crab travels in one trip, as a fraction of the swarm radius. Picked randomly per trip.")]
 	public Vector2 wanderDistanceRange;
 
 	[Tooltip("How long a crab sits still after finishing a trip, in seconds. Higher means a calmer swarm.")]
@@ -25671,8 +27655,8 @@ public struct CrabType
 	[Tooltip("How far a fleeing crab may stray outside the swarm radius, as a multiplier. It wanders back in once it calms down.")]
 	public float startleBoundsMultiplier;
 
-	[Tooltip("Speed at which the walk animation reaches full blend. Below this the legs scale down, at 0 speed the crab is still.")]
 	[Header("Animation")]
+	[Tooltip("Speed at which the walk animation reaches full blend. Below this the legs scale down, at 0 speed the crab is still.")]
 	public float fullAnimationSpeed;
 
 	[Tooltip("How quickly the walk animation blends in and out as the crab starts and stops.")]
@@ -25683,8 +27667,8 @@ public struct CrabType
 
 	public float maxScale;
 
-	[Tooltip("Each crab picks a random point along this, applied where the material's colour mask is white.")]
 	[Header("Tint")]
+	[Tooltip("Each crab picks a random point along this, applied where the material's colour mask is white.")]
 	public Gradient tintRange;
 
 	[Tooltip("Replaces the gradient for the odd crab, eg a rare blue one.")]
@@ -27398,38 +29382,35 @@ public class SimpleShark : BaseCombatEntity
 		//IL_001e: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0023: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c7: Unknown result type (might be due to invalid IL or missing references)
 		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
 		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00dd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d9: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00de: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0103: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00eb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ac: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b1: Unknown result type (might be due to invalid IL or missing references)
 		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0051: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0056: Unknown result type (might be due to invalid IL or missing references)
 		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0065: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
 		//IL_006d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0077: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0074: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0079: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00be: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0099: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00a3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0095: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0090: Unknown result type (might be due to invalid IL or missing references)
 		_ = ((Component)this).transform.forward;
 		Vector3 val = Vector3Ex.Direction(WaterClamp(destination), ((Component)this).transform.position);
 		if (obstacleAvoidanceScale != 0f)
@@ -27437,7 +29418,7 @@ public class SimpleShark : BaseCombatEntity
 			Vector3 val3;
 			if (cachedObstacleNormal != Vector3.zero)
 			{
-				Vector3 val2 = QuaternionEx.LookRotationForcedUp(cachedObstacleNormal, Vector3.up) * Vector3.forward;
+				Vector3 val2 = Vector3Ex.WithY(cachedObstacleNormal, 0f);
 				val3 = ((!(Vector3.Dot(val2, ((Component)this).transform.right) > Vector3.Dot(val2, -((Component)this).transform.right))) ? (-((Component)this).transform.right) : ((Component)this).transform.right);
 			}
 			else
@@ -27738,12 +29719,14 @@ public class Jellyfish : SwimmingNPC
 }
 
 
+using System;
 using UnityEngine;
 
 public class JellyfishSwarm : MonoBehaviour, IClientComponent
 {
 	public JellyfishGrouping.JellyfishType[] jellyfishTypes;
 
+	[NonSerialized]
 	public JellyfishGrouping[] jellyfishGroupings;
 }
 
@@ -27790,8 +29773,8 @@ public class JellyfishGrouping : IDisposable
 		[Tooltip("Random speed spread per jellyfish, on top of size. 0.25 means each is up to 25 percent faster or slower than its size alone suggests.")]
 		public float speedRandomness;
 
-		[Tooltip("How far a jellyfish leans into a climb or dive, in degrees. This is the tilt at full tiltReferenceSpeed, reached only in a steep climb.")]
 		[Header("Tilt")]
+		[Tooltip("How far a jellyfish leans into a climb or dive, in degrees. This is the tilt at full tiltReferenceSpeed, reached only in a steep climb.")]
 		public float maxTiltAngle;
 
 		[Tooltip("Climb rate that earns the full maxTiltAngle, in metres per second. Lower tilts the swarm harder on gentle drifts.")]
@@ -27800,8 +29783,8 @@ public class JellyfishGrouping : IDisposable
 		[Tooltip("How quickly the tilt follows a change in climb rate. Low is a languid lean, high snaps to it.")]
 		public float tiltEaseRate;
 
-		[Tooltip("Pulse rate of a jellyfish sat completely still, as a fraction of its rate at full speed. 0 stops the animation dead when resting, which looks lifeless. Around 0.3 keeps it ticking over.")]
 		[Header("Pulse")]
+		[Tooltip("Pulse rate of a jellyfish sat completely still, as a fraction of its rate at full speed. 0 stops the animation dead when resting, which looks lifeless. Around 0.3 keeps it ticking over.")]
 		public float pulseRateAtRest;
 
 		[Tooltip("Speed at which a jellyfish pulses at its full authored rate. Below this the pulse slows towards pulseRateAtRest, above it does not speed up further.")]
@@ -28153,8 +30136,8 @@ public struct JellyfishType
 	[Tooltip("Random speed spread per jellyfish, on top of size. 0.25 means each is up to 25 percent faster or slower than its size alone suggests.")]
 	public float speedRandomness;
 
-	[Tooltip("How far a jellyfish leans into a climb or dive, in degrees. This is the tilt at full tiltReferenceSpeed, reached only in a steep climb.")]
 	[Header("Tilt")]
+	[Tooltip("How far a jellyfish leans into a climb or dive, in degrees. This is the tilt at full tiltReferenceSpeed, reached only in a steep climb.")]
 	public float maxTiltAngle;
 
 	[Tooltip("Climb rate that earns the full maxTiltAngle, in metres per second. Lower tilts the swarm harder on gentle drifts.")]
@@ -28163,8 +30146,8 @@ public struct JellyfishType
 	[Tooltip("How quickly the tilt follows a change in climb rate. Low is a languid lean, high snaps to it.")]
 	public float tiltEaseRate;
 
-	[Tooltip("Pulse rate of a jellyfish sat completely still, as a fraction of its rate at full speed. 0 stops the animation dead when resting, which looks lifeless. Around 0.3 keeps it ticking over.")]
 	[Header("Pulse")]
+	[Tooltip("Pulse rate of a jellyfish sat completely still, as a fraction of its rate at full speed. 0 stops the animation dead when resting, which looks lifeless. Around 0.3 keeps it ticking over.")]
 	public float pulseRateAtRest;
 
 	[Tooltip("Speed at which a jellyfish pulses at its full authored rate. Below this the pulse slows towards pulseRateAtRest, above it does not speed up further.")]
@@ -29237,12 +31220,12 @@ public class AIThinkManager : BaseMonoBehaviour, IServerComponent
 
 	public static ListHashSet<IThinker> _petRemovalQueue = new ListHashSet<IThinker>();
 
-	[Help("How many miliseconds to budget for processing AI entities per server frame")]
 	[ServerVar]
+	[Help("How many miliseconds to budget for processing AI entities per server frame")]
 	public static float framebudgetms = 2f;
 
-	[Help("How many miliseconds to budget for processing animal AI entities per server frame")]
 	[ServerVar]
+	[Help("How many miliseconds to budget for processing animal AI entities per server frame")]
 	public static float animalframebudgetms = 0.2f;
 
 	[ServerVar]
@@ -30129,1434 +32112,6 @@ public class HumanPathFinder : BasePathFinder
 public interface IThinker
 {
 	void TryThink();
-}
-
-
-using System.Collections.Generic;
-using Rust.Ai;
-using UnityEngine;
-
-public class ScientistBrain : BaseAIBrain
-{
-	public class BlindedState : BaseBlindedState
-	{
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			//IL_0033: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0042: Unknown result type (might be due to invalid IL or missing references)
-			base.StateEnter(brain, entity);
-			HumanNPC obj = entity as HumanNPC;
-			obj.SetDucked(flag: false);
-			obj.Server_StartGesture(235662700u);
-			brain.Navigator.SetDestination(brain.PathFinder.GetRandomPositionAround(((Component)entity).transform.position, 1f, 2.5f), BaseNavigator.NavigationSpeed.Slowest);
-		}
-
-		public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateLeave(brain, entity);
-			brain.Navigator.ClearFacingDirectionOverride();
-			if ((Object)(object)entity.ToPlayer() != (Object)null)
-			{
-				entity.ToPlayer().Server_CancelGesture();
-			}
-		}
-	}
-
-	public class ChaseState : BasicAIState
-	{
-		private StateStatus status = StateStatus.Error;
-
-		private float nextPositionUpdateTime;
-
-		public ChaseState()
-			: base(AIState.Chase)
-		{
-			base.AgrresiveState = true;
-		}
-
-		public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateLeave(brain, entity);
-			Stop();
-		}
-
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateEnter(brain, entity);
-			status = StateStatus.Error;
-			if (brain.PathFinder != null)
-			{
-				status = StateStatus.Running;
-				nextPositionUpdateTime = 0f;
-			}
-		}
-
-		private void Stop()
-		{
-			brain.Navigator.Stop();
-			brain.Navigator.ClearFacingDirectionOverride();
-		}
-
-		public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-		{
-			//IL_0068: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0073: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0118: Unknown result type (might be due to invalid IL or missing references)
-			//IL_011d: Unknown result type (might be due to invalid IL or missing references)
-			//IL_012a: Unknown result type (might be due to invalid IL or missing references)
-			//IL_03b5: Unknown result type (might be due to invalid IL or missing references)
-			//IL_039b: Unknown result type (might be due to invalid IL or missing references)
-			//IL_01ad: Unknown result type (might be due to invalid IL or missing references)
-			//IL_01c3: Unknown result type (might be due to invalid IL or missing references)
-			//IL_036a: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0381: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0386: Unknown result type (might be due to invalid IL or missing references)
-			//IL_01da: Unknown result type (might be due to invalid IL or missing references)
-			//IL_01df: Unknown result type (might be due to invalid IL or missing references)
-			//IL_01f5: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0204: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0209: Unknown result type (might be due to invalid IL or missing references)
-			//IL_020e: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0213: Unknown result type (might be due to invalid IL or missing references)
-			//IL_027c: Unknown result type (might be due to invalid IL or missing references)
-			//IL_027e: Unknown result type (might be due to invalid IL or missing references)
-			//IL_023b: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0240: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0245: Unknown result type (might be due to invalid IL or missing references)
-			//IL_024a: Unknown result type (might be due to invalid IL or missing references)
-			base.StateThink(delta, brain, entity);
-			if (status == StateStatus.Error)
-			{
-				return status;
-			}
-			BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-			if ((Object)(object)baseEntity == (Object)null)
-			{
-				return StateStatus.Error;
-			}
-			if (entity is HumanNPC { isMounted: not false } humanNPC)
-			{
-				return MountedThink(brain, humanNPC, baseEntity);
-			}
-			float num = Vector3.Distance(((Component)baseEntity).transform.position, ((Component)entity).transform.position);
-			if (brain.Senses.Memory.IsLOS(baseEntity) || num <= brain.Navigator.FaceTargetChaseDistance || base.TimeInState <= 5f)
-			{
-				brain.Navigator.SetFacingDirectionEntity(baseEntity);
-			}
-			else
-			{
-				brain.Navigator.ClearFacingDirectionOverride();
-			}
-			if (num <= 10f)
-			{
-				brain.Navigator.SetCurrentSpeed(BaseNavigator.NavigationSpeed.Normal);
-			}
-			else
-			{
-				brain.Navigator.SetCurrentSpeed(BaseNavigator.NavigationSpeed.Fast);
-			}
-			if (Time.time > nextPositionUpdateTime)
-			{
-				nextPositionUpdateTime = Time.time + Random.Range(0.5f, 1f);
-				Vector3 pos = ((Component)entity).transform.position;
-				AIInformationZone informationZone = (entity as HumanNPC).GetInformationZone(((Component)baseEntity).transform.position);
-				bool flag = false;
-				if ((Object)(object)informationZone != (Object)null)
-				{
-					AIMovePoint aIMovePoint = informationZone.GetBestMovePointNear(baseEntity, entity, 0f, brain.Navigator.BestMovementPointMaxDistance, checkLOS: true, entity);
-					flag = (Object)(object)aIMovePoint != (Object)null;
-					if (!flag && brain.Navigator.CanPathFindToChaseTargetIfNoMovePoint)
-					{
-						float num2 = brain.Navigator.BestMovementPointMaxDistance * brain.Navigator.PathFindChaseLOSDistanceMultiplier;
-						if (num <= num2 && Vector3.Distance(((Component)baseEntity).transform.position, brain.Events.Memory.Position.Get(4)) <= num2)
-						{
-							Vector3 val = ((Component)brain).transform.position;
-							bool flag2 = false;
-							for (int i = 0; i < brain.Navigator.PathFindChaseLOSAttemptCount; i++)
-							{
-								val = brain.PathFinder.GetRandomPositionAround(((Component)baseEntity).transform.position, 1.5f, 7f) + Vector3.up;
-								BasePlayer obj = baseEntity as BasePlayer;
-								HumanNPC humanNPC2 = entity as HumanNPC;
-								if ((Object)(object)obj != (Object)null && (Object)(object)humanNPC2 != (Object)null)
-								{
-									flag2 = !Physics.Linecast(((Component)baseEntity).transform.position + Vector3.up, val, 1218519297, (QueryTriggerInteraction)1);
-								}
-								if (flag2)
-								{
-									break;
-								}
-							}
-							if (flag2)
-							{
-								pos = val;
-							}
-							flag = flag2;
-							nextPositionUpdateTime = Time.time + Random.Range(5f, 8f);
-						}
-					}
-					if (!flag && brain.Navigator.CanUseRandomMovePointIfNonFound)
-					{
-						aIMovePoint = informationZone.GetBestMovePointNear(baseEntity, entity, 0f, brain.Navigator.BestMovementPointMaxDistance, checkLOS: true, entity, returnClosest: false, returnRandom: true);
-						if ((Object)(object)aIMovePoint != (Object)null)
-						{
-							nextPositionUpdateTime = Time.time + 15f;
-						}
-						flag = true;
-					}
-					if (!flag)
-					{
-						aIMovePoint = ((!brain.Navigator.CanPathFindToChaseTargetIfNoMovePoint) ? informationZone.GetBestMovePointNear(baseEntity, entity, 0f, brain.Navigator.BestMovementPointMaxDistance, checkLOS: true, entity, returnClosest: true) : informationZone.GetBestMovePointNear(baseEntity, entity, 0f, brain.Navigator.BestMovementPointMaxDistance, checkLOS: true, entity, returnClosest: true, returnRandom: true));
-						flag = (Object)(object)aIMovePoint != (Object)null;
-					}
-					if (Object.op_Implicit((Object)(object)aIMovePoint))
-					{
-						aIMovePoint.SetUsedBy(entity, 5f);
-						pos = brain.PathFinder.GetRandomPositionAround(((Component)aIMovePoint).transform.position, 0f, aIMovePoint.radius - 0.3f);
-					}
-				}
-				if (!flag)
-				{
-					return StateStatus.Error;
-				}
-				if (num < 10f)
-				{
-					brain.Navigator.SetDestination(pos, BaseNavigator.NavigationSpeed.Normal);
-				}
-				else
-				{
-					brain.Navigator.SetDestination(pos, BaseNavigator.NavigationSpeed.Fast);
-				}
-			}
-			if (brain.Navigator.Moving)
-			{
-				return StateStatus.Running;
-			}
-			return StateStatus.Finished;
-		}
-
-		private StateStatus MountedThink(BaseAIBrain brain, HumanNPC crew, BaseEntity targetEntity)
-		{
-			//IL_0069: Unknown result type (might be due to invalid IL or missing references)
-			//IL_006e: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0073: Unknown result type (might be due to invalid IL or missing references)
-			//IL_007e: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0083: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0088: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0091: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00c3: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00ca: Unknown result type (might be due to invalid IL or missing references)
-			BaseEntity bestTarget = crew.GetBestTarget();
-			if ((Object)(object)bestTarget != (Object)null && (Object)(object)bestTarget != (Object)(object)targetEntity && brain.Senses.Memory.IsLOS(bestTarget))
-			{
-				brain.Events.Memory.Entity.Set(bestTarget, brain.Events.CurrentInputMemorySlot);
-				brain.Navigator.SetFacingDirectionEntity(bestTarget);
-				return StateStatus.Running;
-			}
-			if (!TryGetLastSeen(brain, targetEntity, out var lastSeen))
-			{
-				return StateStatus.Running;
-			}
-			Vector3 val = lastSeen.Position + Vector3.up - crew.eyes.position;
-			brain.Navigator.SetFacingDirectionOverride(((Vector3)(ref val)).normalized);
-			if (((Vector3)(ref val)).magnitude <= crew.EngagementRange() && Time.realtimeSinceStartup - lastSeen.Timestamp < 5f && Vector3.Dot(crew.eyes.BodyForward(), ((Vector3)(ref val)).normalized) > 0.95f)
-			{
-				crew.ShotTest(((Vector3)(ref val)).magnitude);
-			}
-			return StateStatus.Running;
-		}
-
-		private static bool TryGetLastSeen(BaseAIBrain brain, BaseEntity target, out SimpleAIMemory.SeenInfo lastSeen)
-		{
-			List<SimpleAIMemory.SeenInfo> all = brain.Senses.Memory.All;
-			for (int i = 0; i < all.Count; i++)
-			{
-				if ((Object)(object)all[i].Entity == (Object)(object)target)
-				{
-					lastSeen = all[i];
-					return true;
-				}
-			}
-			lastSeen = default(SimpleAIMemory.SeenInfo);
-			return false;
-		}
-	}
-
-	public class CombatState : BasicAIState
-	{
-		private float nextActionTime;
-
-		private Vector3 combatStartPosition;
-
-		public CombatState()
-			: base(AIState.Combat)
-		{
-			base.AgrresiveState = true;
-		}
-
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0014: Unknown result type (might be due to invalid IL or missing references)
-			base.StateEnter(brain, entity);
-			combatStartPosition = ((Component)entity).transform.position;
-			FaceTarget();
-		}
-
-		public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateLeave(brain, entity);
-			(entity as HumanNPC).SetDucked(flag: false);
-			brain.Navigator.ClearFacingDirectionOverride();
-		}
-
-		public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-		{
-			//IL_008f: Unknown result type (might be due to invalid IL or missing references)
-			//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-			base.StateThink(delta, brain, entity);
-			HumanNPC humanNPC = entity as HumanNPC;
-			FaceTarget();
-			if (Time.time > nextActionTime)
-			{
-				if (Random.Range(0, 3) == 1)
-				{
-					nextActionTime = Time.time + Random.Range(1f, 2f);
-					humanNPC.SetDucked(flag: true);
-					brain.Navigator.Stop();
-				}
-				else
-				{
-					nextActionTime = Time.time + Random.Range(2f, 3f);
-					humanNPC.SetDucked(flag: false);
-					brain.Navigator.SetDestination(brain.PathFinder.GetRandomPositionAround(combatStartPosition, 1f), BaseNavigator.NavigationSpeed.Normal);
-				}
-			}
-			return StateStatus.Running;
-		}
-
-		private void FaceTarget()
-		{
-			BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-			if ((Object)(object)baseEntity == (Object)null)
-			{
-				brain.Navigator.ClearFacingDirectionOverride();
-			}
-			else
-			{
-				brain.Navigator.SetFacingDirectionEntity(baseEntity);
-			}
-		}
-	}
-
-	public class CombatStationaryState : BasicAIState
-	{
-		public CombatStationaryState()
-			: base(AIState.CombatStationary)
-		{
-			base.AgrresiveState = true;
-		}
-
-		public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateLeave(brain, entity);
-			brain.Navigator.ClearFacingDirectionOverride();
-		}
-
-		public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateThink(delta, brain, entity);
-			BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-			if ((Object)(object)baseEntity != (Object)null)
-			{
-				brain.Navigator.SetFacingDirectionEntity(baseEntity);
-			}
-			else
-			{
-				brain.Navigator.ClearFacingDirectionOverride();
-			}
-			return StateStatus.Running;
-		}
-	}
-
-	public class CoverState : BasicAIState
-	{
-		public CoverState()
-			: base(AIState.Cover)
-		{
-		}
-
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			//IL_00b2: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00bd: Unknown result type (might be due to invalid IL or missing references)
-			base.StateEnter(brain, entity);
-			HumanNPC humanNPC = entity as HumanNPC;
-			humanNPC.SetDucked(flag: true);
-			AIPoint aIPoint = brain.Events.Memory.AIPoint.Get(4);
-			if ((Object)(object)aIPoint != (Object)null)
-			{
-				aIPoint.SetUsedBy(entity);
-			}
-			if (!(humanNPC.healthFraction <= brain.HealBelowHealthFraction) || !(Random.Range(0f, 1f) <= brain.HealChance))
-			{
-				return;
-			}
-			Item item = humanNPC.FindHealingItem();
-			if (item != null)
-			{
-				BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-				if ((Object)(object)baseEntity == (Object)null || (!brain.Senses.Memory.IsLOS(baseEntity) && Vector3.Distance(((Component)entity).transform.position, ((Component)baseEntity).transform.position) >= 5f))
-				{
-					humanNPC.UseHealingItem(item);
-				}
-			}
-		}
-
-		public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateLeave(brain, entity);
-			(entity as HumanNPC).SetDucked(flag: false);
-			brain.Navigator.ClearFacingDirectionOverride();
-			AIPoint aIPoint = brain.Events.Memory.AIPoint.Get(4);
-			if ((Object)(object)aIPoint != (Object)null)
-			{
-				aIPoint.ClearIfUsedBy(entity);
-			}
-		}
-
-		public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateThink(delta, brain, entity);
-			HumanNPC humanNPC = entity as HumanNPC;
-			BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-			float num = humanNPC.AmmoFractionRemaining();
-			if (num == 0f || ((Object)(object)baseEntity != (Object)null && !brain.Senses.Memory.IsLOS(baseEntity) && num < 0.25f))
-			{
-				humanNPC.AttemptReload();
-			}
-			if ((Object)(object)baseEntity != (Object)null)
-			{
-				brain.Navigator.SetFacingDirectionEntity(baseEntity);
-			}
-			return StateStatus.Running;
-		}
-	}
-
-	public class DismountedState : BaseDismountedState
-	{
-		private StateStatus status = StateStatus.Error;
-
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0040: Unknown result type (might be due to invalid IL or missing references)
-			//IL_004b: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0092: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0085: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0097: Unknown result type (might be due to invalid IL or missing references)
-			//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-			base.StateEnter(brain, entity);
-			status = StateStatus.Error;
-			if (brain.PathFinder == null)
-			{
-				return;
-			}
-			AIInformationZone informationZone = (entity as HumanNPC).GetInformationZone(((Component)entity).transform.position);
-			if (!((Object)(object)informationZone == (Object)null))
-			{
-				AICoverPoint bestCoverPoint = informationZone.GetBestCoverPoint(((Component)entity).transform.position, ((Component)entity).transform.position, 25f, 50f, entity);
-				if (Object.op_Implicit((Object)(object)bestCoverPoint))
-				{
-					bestCoverPoint.SetUsedBy(entity, 10f);
-				}
-				Vector3 pos = (((Object)(object)bestCoverPoint == (Object)null) ? ((Component)entity).transform.position : ((Component)bestCoverPoint).transform.position);
-				if (brain.Navigator.SetDestination(pos, BaseNavigator.NavigationSpeed.Fast))
-				{
-					status = StateStatus.Running;
-				}
-			}
-		}
-
-		public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateThink(delta, brain, entity);
-			if (status == StateStatus.Error)
-			{
-				return status;
-			}
-			if (brain.Navigator.Moving)
-			{
-				return StateStatus.Running;
-			}
-			return StateStatus.Finished;
-		}
-	}
-
-	public class IdleState : BaseIdleState
-	{
-	}
-
-	public class KillSelfState : BasicAIState
-	{
-		public KillSelfState()
-			: base(AIState.KillSelf)
-		{
-		}
-
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateEnter(brain, entity);
-			entity.Kill();
-		}
-	}
-
-	public class MountAPC : BasicAIState
-	{
-		public MountAPC()
-			: base(AIState.MountAPC)
-		{
-		}
-
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateEnter(brain, entity);
-			BradleyAPC bradleyAPC = brain.Events.Memory.Entity.Get(7) as BradleyAPC;
-			if ((Object)(object)bradleyAPC != (Object)null)
-			{
-				bradleyAPC.OnScientistMounted(entity as ScientistNPC);
-			}
-			entity.Kill();
-		}
-	}
-
-	public class MountedState : BaseMountedState
-	{
-	}
-
-	public class MoveToVector3State : BasicAIState
-	{
-		public MoveToVector3State()
-			: base(AIState.MoveToVector3)
-		{
-		}
-
-		public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateLeave(brain, entity);
-			Stop();
-		}
-
-		private void Stop()
-		{
-			brain.Navigator.Stop();
-			brain.Navigator.ClearFacingDirectionOverride();
-		}
-
-		public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-		{
-			//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-			base.StateThink(delta, brain, entity);
-			Vector3 pos = brain.Events.Memory.Position.Get(7);
-			if (!brain.Navigator.SetDestination(pos, BaseNavigator.NavigationSpeed.Fast, 0.5f))
-			{
-				return StateStatus.Error;
-			}
-			if (!brain.Navigator.Moving)
-			{
-				return StateStatus.Finished;
-			}
-			return StateStatus.Running;
-		}
-	}
-
-	public class RoamState : BaseRoamState
-	{
-		private StateStatus status = StateStatus.Error;
-
-		private AIMovePoint roamPoint;
-
-		public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateLeave(brain, entity);
-			Stop();
-			ClearRoamPointUsage(entity);
-		}
-
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			//IL_002e: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0039: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-			//IL_008d: Unknown result type (might be due to invalid IL or missing references)
-			base.StateEnter(brain, entity);
-			status = StateStatus.Error;
-			ClearRoamPointUsage(entity);
-			if (brain.PathFinder == null)
-			{
-				return;
-			}
-			status = StateStatus.Error;
-			roamPoint = brain.PathFinder.GetBestRoamPoint(GetRoamAnchorPosition(), ((Component)entity).transform.position, (entity as HumanNPC).eyes.BodyForward(), brain.Navigator.MaxRoamDistanceFromHome, brain.Navigator.BestRoamPointMaxDistance);
-			if ((Object)(object)roamPoint != (Object)null)
-			{
-				if (brain.Navigator.SetDestination(((Component)roamPoint).transform.position, BaseNavigator.NavigationSpeed.Slow))
-				{
-					roamPoint.SetUsedBy(entity);
-					status = StateStatus.Running;
-				}
-				else
-				{
-					roamPoint.SetUsedBy(entity, 600f);
-				}
-			}
-		}
-
-		private void ClearRoamPointUsage(BaseEntity entity)
-		{
-			if ((Object)(object)roamPoint != (Object)null)
-			{
-				roamPoint.ClearIfUsedBy(entity);
-				roamPoint = null;
-			}
-		}
-
-		private void Stop()
-		{
-			brain.Navigator.Stop();
-		}
-
-		public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-		{
-			if (status == StateStatus.Error)
-			{
-				return status;
-			}
-			if (brain.Navigator.Moving)
-			{
-				return StateStatus.Running;
-			}
-			PickGoodLookDirection();
-			return StateStatus.Finished;
-		}
-
-		private void PickGoodLookDirection()
-		{
-		}
-	}
-
-	public class TakeCoverState : BasicAIState
-	{
-		private StateStatus status = StateStatus.Error;
-
-		private BaseEntity coverFromEntity;
-
-		public TakeCoverState()
-			: base(AIState.TakeCover)
-		{
-		}
-
-		public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateEnter(brain, entity);
-			status = StateStatus.Running;
-			HumanNPC humanNPC = entity as HumanNPC;
-			if (!humanNPC.isMounted && !StartMovingToCover(humanNPC))
-			{
-				status = StateStatus.Error;
-			}
-		}
-
-		public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateLeave(brain, entity);
-			brain.Navigator.ClearFacingDirectionOverride();
-			ClearCoverPointUsage(entity);
-		}
-
-		private void ClearCoverPointUsage(BaseEntity entity)
-		{
-			AIPoint aIPoint = brain.Events.Memory.AIPoint.Get(4);
-			if ((Object)(object)aIPoint != (Object)null)
-			{
-				aIPoint.ClearIfUsedBy(entity);
-			}
-		}
-
-		private bool StartMovingToCover(HumanNPC entity)
-		{
-			//IL_006a: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0053: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0058: Unknown result type (might be due to invalid IL or missing references)
-			//IL_006f: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0077: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00bf: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00c4: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00e3: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00f5: Unknown result type (might be due to invalid IL or missing references)
-			coverFromEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-			Vector3 hideFromPosition = (Object.op_Implicit((Object)(object)coverFromEntity) ? ((Component)coverFromEntity).transform.position : (((Component)entity).transform.position + entity.LastAttackedDir * 30f));
-			AIInformationZone informationZone = entity.GetInformationZone(((Component)entity).transform.position);
-			if ((Object)(object)informationZone == (Object)null)
-			{
-				return false;
-			}
-			float minRange = ((entity.SecondsSinceAttacked < 2f) ? 2f : 0f);
-			float bestCoverPointMaxDistance = brain.Navigator.BestCoverPointMaxDistance;
-			AICoverPoint bestCoverPoint = informationZone.GetBestCoverPoint(((Component)entity).transform.position, hideFromPosition, minRange, bestCoverPointMaxDistance, entity);
-			if ((Object)(object)bestCoverPoint == (Object)null)
-			{
-				return false;
-			}
-			Vector3 position = ((Component)bestCoverPoint).transform.position;
-			if (!brain.Navigator.SetDestination(position, BaseNavigator.NavigationSpeed.Normal))
-			{
-				return false;
-			}
-			FaceCoverFromEntity();
-			brain.Events.Memory.AIPoint.Set(bestCoverPoint, 4);
-			bestCoverPoint.SetUsedBy(entity);
-			return true;
-		}
-
-		public override void DrawGizmos()
-		{
-			base.DrawGizmos();
-		}
-
-		public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-		{
-			base.StateThink(delta, brain, entity);
-			FaceCoverFromEntity();
-			if (status == StateStatus.Error)
-			{
-				return status;
-			}
-			if (brain.Navigator.Moving)
-			{
-				return StateStatus.Running;
-			}
-			return StateStatus.Finished;
-		}
-
-		private void FaceCoverFromEntity()
-		{
-			coverFromEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-			if (!((Object)(object)coverFromEntity == (Object)null))
-			{
-				brain.Navigator.SetFacingDirectionEntity(coverFromEntity);
-			}
-		}
-	}
-
-	public static int Count;
-
-	public override void AddStates()
-	{
-		base.AddStates();
-		AddState(new IdleState());
-		AddState(new RoamState());
-		AddState(new ChaseState());
-		AddState(new CombatState());
-		AddState(new TakeCoverState());
-		AddState(new CoverState());
-		AddState(new MountedState());
-		AddState(new DismountedState());
-		AddState(new BaseFollowPathState());
-		AddState(new BaseNavigateHomeState());
-		AddState(new CombatStationaryState());
-		AddState(new BaseMoveTorwardsState());
-		AddState(new MoveToVector3State());
-		AddState(new BlindedState());
-		AddState(new KillSelfState());
-		AddState(new MountAPC());
-	}
-
-	public override void InitializeAI()
-	{
-		base.InitializeAI();
-		base.ThinkMode = AIThinkMode.Interval;
-		thinkRate = 0.25f;
-		base.PathFinder = new HumanPathFinder();
-		((HumanPathFinder)base.PathFinder).Init(GetBaseEntity());
-		Count++;
-	}
-
-	public override void OnDestroy()
-	{
-		base.OnDestroy();
-		Count--;
-	}
-
-	public HumanNPC GetEntity()
-	{
-		return GetBaseEntity() as HumanNPC;
-	}
-
-	protected override void OnStateChanged()
-	{
-		base.OnStateChanged();
-		if (base.CurrentState != null)
-		{
-			switch (base.CurrentState.StateType)
-			{
-			case AIState.Idle:
-			case AIState.Roam:
-			case AIState.Patrol:
-			case AIState.FollowPath:
-			case AIState.Cooldown:
-				GetEntity().SetPlayerFlag(BasePlayer.PlayerFlags.Relaxed, b: true);
-				break;
-			default:
-				GetEntity().SetPlayerFlag(BasePlayer.PlayerFlags.Relaxed, b: false);
-				break;
-			}
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public class BlindedState : BaseBlindedState
-{
-	public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-	{
-		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
-		base.StateEnter(brain, entity);
-		HumanNPC obj = entity as HumanNPC;
-		obj.SetDucked(flag: false);
-		obj.Server_StartGesture(235662700u);
-		brain.Navigator.SetDestination(brain.PathFinder.GetRandomPositionAround(((Component)entity).transform.position, 1f, 2.5f), BaseNavigator.NavigationSpeed.Slowest);
-	}
-
-	public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateLeave(brain, entity);
-		brain.Navigator.ClearFacingDirectionOverride();
-		if ((Object)(object)entity.ToPlayer() != (Object)null)
-		{
-			entity.ToPlayer().Server_CancelGesture();
-		}
-	}
-}
-
-
-using System.Collections.Generic;
-using Rust.Ai;
-using UnityEngine;
-
-public class ChaseState : BasicAIState
-{
-	private StateStatus status = StateStatus.Error;
-
-	private float nextPositionUpdateTime;
-
-	public ChaseState()
-		: base(AIState.Chase)
-	{
-		base.AgrresiveState = true;
-	}
-
-	public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateLeave(brain, entity);
-		Stop();
-	}
-
-	public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateEnter(brain, entity);
-		status = StateStatus.Error;
-		if (brain.PathFinder != null)
-		{
-			status = StateStatus.Running;
-			nextPositionUpdateTime = 0f;
-		}
-	}
-
-	private void Stop()
-	{
-		brain.Navigator.Stop();
-		brain.Navigator.ClearFacingDirectionOverride();
-	}
-
-	public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-	{
-		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0118: Unknown result type (might be due to invalid IL or missing references)
-		//IL_011d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_012a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03b5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_039b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ad: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01c3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_036a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0381: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0386: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01da: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01df: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01f5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0204: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0209: Unknown result type (might be due to invalid IL or missing references)
-		//IL_020e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0213: Unknown result type (might be due to invalid IL or missing references)
-		//IL_027c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_027e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_023b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0240: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0245: Unknown result type (might be due to invalid IL or missing references)
-		//IL_024a: Unknown result type (might be due to invalid IL or missing references)
-		base.StateThink(delta, brain, entity);
-		if (status == StateStatus.Error)
-		{
-			return status;
-		}
-		BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-		if ((Object)(object)baseEntity == (Object)null)
-		{
-			return StateStatus.Error;
-		}
-		if (entity is HumanNPC { isMounted: not false } humanNPC)
-		{
-			return MountedThink(brain, humanNPC, baseEntity);
-		}
-		float num = Vector3.Distance(((Component)baseEntity).transform.position, ((Component)entity).transform.position);
-		if (brain.Senses.Memory.IsLOS(baseEntity) || num <= brain.Navigator.FaceTargetChaseDistance || base.TimeInState <= 5f)
-		{
-			brain.Navigator.SetFacingDirectionEntity(baseEntity);
-		}
-		else
-		{
-			brain.Navigator.ClearFacingDirectionOverride();
-		}
-		if (num <= 10f)
-		{
-			brain.Navigator.SetCurrentSpeed(BaseNavigator.NavigationSpeed.Normal);
-		}
-		else
-		{
-			brain.Navigator.SetCurrentSpeed(BaseNavigator.NavigationSpeed.Fast);
-		}
-		if (Time.time > nextPositionUpdateTime)
-		{
-			nextPositionUpdateTime = Time.time + Random.Range(0.5f, 1f);
-			Vector3 pos = ((Component)entity).transform.position;
-			AIInformationZone informationZone = (entity as HumanNPC).GetInformationZone(((Component)baseEntity).transform.position);
-			bool flag = false;
-			if ((Object)(object)informationZone != (Object)null)
-			{
-				AIMovePoint aIMovePoint = informationZone.GetBestMovePointNear(baseEntity, entity, 0f, brain.Navigator.BestMovementPointMaxDistance, checkLOS: true, entity);
-				flag = (Object)(object)aIMovePoint != (Object)null;
-				if (!flag && brain.Navigator.CanPathFindToChaseTargetIfNoMovePoint)
-				{
-					float num2 = brain.Navigator.BestMovementPointMaxDistance * brain.Navigator.PathFindChaseLOSDistanceMultiplier;
-					if (num <= num2 && Vector3.Distance(((Component)baseEntity).transform.position, brain.Events.Memory.Position.Get(4)) <= num2)
-					{
-						Vector3 val = ((Component)brain).transform.position;
-						bool flag2 = false;
-						for (int i = 0; i < brain.Navigator.PathFindChaseLOSAttemptCount; i++)
-						{
-							val = brain.PathFinder.GetRandomPositionAround(((Component)baseEntity).transform.position, 1.5f, 7f) + Vector3.up;
-							BasePlayer obj = baseEntity as BasePlayer;
-							HumanNPC humanNPC2 = entity as HumanNPC;
-							if ((Object)(object)obj != (Object)null && (Object)(object)humanNPC2 != (Object)null)
-							{
-								flag2 = !Physics.Linecast(((Component)baseEntity).transform.position + Vector3.up, val, 1218519297, (QueryTriggerInteraction)1);
-							}
-							if (flag2)
-							{
-								break;
-							}
-						}
-						if (flag2)
-						{
-							pos = val;
-						}
-						flag = flag2;
-						nextPositionUpdateTime = Time.time + Random.Range(5f, 8f);
-					}
-				}
-				if (!flag && brain.Navigator.CanUseRandomMovePointIfNonFound)
-				{
-					aIMovePoint = informationZone.GetBestMovePointNear(baseEntity, entity, 0f, brain.Navigator.BestMovementPointMaxDistance, checkLOS: true, entity, returnClosest: false, returnRandom: true);
-					if ((Object)(object)aIMovePoint != (Object)null)
-					{
-						nextPositionUpdateTime = Time.time + 15f;
-					}
-					flag = true;
-				}
-				if (!flag)
-				{
-					aIMovePoint = ((!brain.Navigator.CanPathFindToChaseTargetIfNoMovePoint) ? informationZone.GetBestMovePointNear(baseEntity, entity, 0f, brain.Navigator.BestMovementPointMaxDistance, checkLOS: true, entity, returnClosest: true) : informationZone.GetBestMovePointNear(baseEntity, entity, 0f, brain.Navigator.BestMovementPointMaxDistance, checkLOS: true, entity, returnClosest: true, returnRandom: true));
-					flag = (Object)(object)aIMovePoint != (Object)null;
-				}
-				if (Object.op_Implicit((Object)(object)aIMovePoint))
-				{
-					aIMovePoint.SetUsedBy(entity, 5f);
-					pos = brain.PathFinder.GetRandomPositionAround(((Component)aIMovePoint).transform.position, 0f, aIMovePoint.radius - 0.3f);
-				}
-			}
-			if (!flag)
-			{
-				return StateStatus.Error;
-			}
-			if (num < 10f)
-			{
-				brain.Navigator.SetDestination(pos, BaseNavigator.NavigationSpeed.Normal);
-			}
-			else
-			{
-				brain.Navigator.SetDestination(pos, BaseNavigator.NavigationSpeed.Fast);
-			}
-		}
-		if (brain.Navigator.Moving)
-		{
-			return StateStatus.Running;
-		}
-		return StateStatus.Finished;
-	}
-
-	private StateStatus MountedThink(BaseAIBrain brain, HumanNPC crew, BaseEntity targetEntity)
-	{
-		//IL_0069: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0088: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ca: Unknown result type (might be due to invalid IL or missing references)
-		BaseEntity bestTarget = crew.GetBestTarget();
-		if ((Object)(object)bestTarget != (Object)null && (Object)(object)bestTarget != (Object)(object)targetEntity && brain.Senses.Memory.IsLOS(bestTarget))
-		{
-			brain.Events.Memory.Entity.Set(bestTarget, brain.Events.CurrentInputMemorySlot);
-			brain.Navigator.SetFacingDirectionEntity(bestTarget);
-			return StateStatus.Running;
-		}
-		if (!TryGetLastSeen(brain, targetEntity, out var lastSeen))
-		{
-			return StateStatus.Running;
-		}
-		Vector3 val = lastSeen.Position + Vector3.up - crew.eyes.position;
-		brain.Navigator.SetFacingDirectionOverride(((Vector3)(ref val)).normalized);
-		if (((Vector3)(ref val)).magnitude <= crew.EngagementRange() && Time.realtimeSinceStartup - lastSeen.Timestamp < 5f && Vector3.Dot(crew.eyes.BodyForward(), ((Vector3)(ref val)).normalized) > 0.95f)
-		{
-			crew.ShotTest(((Vector3)(ref val)).magnitude);
-		}
-		return StateStatus.Running;
-	}
-
-	private static bool TryGetLastSeen(BaseAIBrain brain, BaseEntity target, out SimpleAIMemory.SeenInfo lastSeen)
-	{
-		List<SimpleAIMemory.SeenInfo> all = brain.Senses.Memory.All;
-		for (int i = 0; i < all.Count; i++)
-		{
-			if ((Object)(object)all[i].Entity == (Object)(object)target)
-			{
-				lastSeen = all[i];
-				return true;
-			}
-		}
-		lastSeen = default(SimpleAIMemory.SeenInfo);
-		return false;
-	}
-}
-
-
-using UnityEngine;
-
-public class CombatState : BasicAIState
-{
-	private float nextActionTime;
-
-	private Vector3 combatStartPosition;
-
-	public CombatState()
-		: base(AIState.Combat)
-	{
-		base.AgrresiveState = true;
-	}
-
-	public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-	{
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
-		base.StateEnter(brain, entity);
-		combatStartPosition = ((Component)entity).transform.position;
-		FaceTarget();
-	}
-
-	public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateLeave(brain, entity);
-		(entity as HumanNPC).SetDucked(flag: false);
-		brain.Navigator.ClearFacingDirectionOverride();
-	}
-
-	public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-	{
-		//IL_008f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		base.StateThink(delta, brain, entity);
-		HumanNPC humanNPC = entity as HumanNPC;
-		FaceTarget();
-		if (Time.time > nextActionTime)
-		{
-			if (Random.Range(0, 3) == 1)
-			{
-				nextActionTime = Time.time + Random.Range(1f, 2f);
-				humanNPC.SetDucked(flag: true);
-				brain.Navigator.Stop();
-			}
-			else
-			{
-				nextActionTime = Time.time + Random.Range(2f, 3f);
-				humanNPC.SetDucked(flag: false);
-				brain.Navigator.SetDestination(brain.PathFinder.GetRandomPositionAround(combatStartPosition, 1f), BaseNavigator.NavigationSpeed.Normal);
-			}
-		}
-		return StateStatus.Running;
-	}
-
-	private void FaceTarget()
-	{
-		BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-		if ((Object)(object)baseEntity == (Object)null)
-		{
-			brain.Navigator.ClearFacingDirectionOverride();
-		}
-		else
-		{
-			brain.Navigator.SetFacingDirectionEntity(baseEntity);
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public class CombatStationaryState : BasicAIState
-{
-	public CombatStationaryState()
-		: base(AIState.CombatStationary)
-	{
-		base.AgrresiveState = true;
-	}
-
-	public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateLeave(brain, entity);
-		brain.Navigator.ClearFacingDirectionOverride();
-	}
-
-	public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateThink(delta, brain, entity);
-		BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-		if ((Object)(object)baseEntity != (Object)null)
-		{
-			brain.Navigator.SetFacingDirectionEntity(baseEntity);
-		}
-		else
-		{
-			brain.Navigator.ClearFacingDirectionOverride();
-		}
-		return StateStatus.Running;
-	}
-}
-
-
-using UnityEngine;
-
-public class CoverState : BasicAIState
-{
-	public CoverState()
-		: base(AIState.Cover)
-	{
-	}
-
-	public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-	{
-		//IL_00b2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bd: Unknown result type (might be due to invalid IL or missing references)
-		base.StateEnter(brain, entity);
-		HumanNPC humanNPC = entity as HumanNPC;
-		humanNPC.SetDucked(flag: true);
-		AIPoint aIPoint = brain.Events.Memory.AIPoint.Get(4);
-		if ((Object)(object)aIPoint != (Object)null)
-		{
-			aIPoint.SetUsedBy(entity);
-		}
-		if (!(humanNPC.healthFraction <= brain.HealBelowHealthFraction) || !(Random.Range(0f, 1f) <= brain.HealChance))
-		{
-			return;
-		}
-		Item item = humanNPC.FindHealingItem();
-		if (item != null)
-		{
-			BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-			if ((Object)(object)baseEntity == (Object)null || (!brain.Senses.Memory.IsLOS(baseEntity) && Vector3.Distance(((Component)entity).transform.position, ((Component)baseEntity).transform.position) >= 5f))
-			{
-				humanNPC.UseHealingItem(item);
-			}
-		}
-	}
-
-	public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateLeave(brain, entity);
-		(entity as HumanNPC).SetDucked(flag: false);
-		brain.Navigator.ClearFacingDirectionOverride();
-		AIPoint aIPoint = brain.Events.Memory.AIPoint.Get(4);
-		if ((Object)(object)aIPoint != (Object)null)
-		{
-			aIPoint.ClearIfUsedBy(entity);
-		}
-	}
-
-	public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateThink(delta, brain, entity);
-		HumanNPC humanNPC = entity as HumanNPC;
-		BaseEntity baseEntity = brain.Events.Memory.Entity.Get(brain.Events.CurrentInputMemorySlot);
-		float num = humanNPC.AmmoFractionRemaining();
-		if (num == 0f || ((Object)(object)baseEntity != (Object)null && !brain.Senses.Memory.IsLOS(baseEntity) && num < 0.25f))
-		{
-			humanNPC.AttemptReload();
-		}
-		if ((Object)(object)baseEntity != (Object)null)
-		{
-			brain.Navigator.SetFacingDirectionEntity(baseEntity);
-		}
-		return StateStatus.Running;
-	}
-}
-
-
-using UnityEngine;
-
-public class DismountedState : BaseDismountedState
-{
-	private StateStatus status = StateStatus.Error;
-
-	public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-	{
-		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0092: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0085: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0097: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		base.StateEnter(brain, entity);
-		status = StateStatus.Error;
-		if (brain.PathFinder == null)
-		{
-			return;
-		}
-		AIInformationZone informationZone = (entity as HumanNPC).GetInformationZone(((Component)entity).transform.position);
-		if (!((Object)(object)informationZone == (Object)null))
-		{
-			AICoverPoint bestCoverPoint = informationZone.GetBestCoverPoint(((Component)entity).transform.position, ((Component)entity).transform.position, 25f, 50f, entity);
-			if (Object.op_Implicit((Object)(object)bestCoverPoint))
-			{
-				bestCoverPoint.SetUsedBy(entity, 10f);
-			}
-			Vector3 pos = (((Object)(object)bestCoverPoint == (Object)null) ? ((Component)entity).transform.position : ((Component)bestCoverPoint).transform.position);
-			if (brain.Navigator.SetDestination(pos, BaseNavigator.NavigationSpeed.Fast))
-			{
-				status = StateStatus.Running;
-			}
-		}
-	}
-
-	public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateThink(delta, brain, entity);
-		if (status == StateStatus.Error)
-		{
-			return status;
-		}
-		if (brain.Navigator.Moving)
-		{
-			return StateStatus.Running;
-		}
-		return StateStatus.Finished;
-	}
-}
-
-
-public class IdleState : BaseIdleState
-{
-}
-
-
-public class KillSelfState : BasicAIState
-{
-	public KillSelfState()
-		: base(AIState.KillSelf)
-	{
-	}
-
-	public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateEnter(brain, entity);
-		entity.Kill();
-	}
-}
-
-
-using UnityEngine;
-
-public class MountAPC : BasicAIState
-{
-	public MountAPC()
-		: base(AIState.MountAPC)
-	{
-	}
-
-	public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateEnter(brain, entity);
-		BradleyAPC bradleyAPC = brain.Events.Memory.Entity.Get(7) as BradleyAPC;
-		if ((Object)(object)bradleyAPC != (Object)null)
-		{
-			bradleyAPC.OnScientistMounted(entity as ScientistNPC);
-		}
-		entity.Kill();
-	}
-}
-
-
-public class MountedState : BaseMountedState
-{
-}
-
-
-using UnityEngine;
-
-public class MoveToVector3State : BasicAIState
-{
-	public MoveToVector3State()
-		: base(AIState.MoveToVector3)
-	{
-	}
-
-	public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateLeave(brain, entity);
-		Stop();
-	}
-
-	private void Stop()
-	{
-		brain.Navigator.Stop();
-		brain.Navigator.ClearFacingDirectionOverride();
-	}
-
-	public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-	{
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		base.StateThink(delta, brain, entity);
-		Vector3 pos = brain.Events.Memory.Position.Get(7);
-		if (!brain.Navigator.SetDestination(pos, BaseNavigator.NavigationSpeed.Fast, 0.5f))
-		{
-			return StateStatus.Error;
-		}
-		if (!brain.Navigator.Moving)
-		{
-			return StateStatus.Finished;
-		}
-		return StateStatus.Running;
-	}
-}
-
-
-using UnityEngine;
-
-public class RoamState : BaseRoamState
-{
-	private StateStatus status = StateStatus.Error;
-
-	private AIMovePoint roamPoint;
-
-	public override void StateLeave(BaseAIBrain brain, BaseEntity entity)
-	{
-		base.StateLeave(brain, entity);
-		Stop();
-		ClearRoamPointUsage(entity);
-	}
-
-	public override void StateEnter(BaseAIBrain brain, BaseEntity entity)
-	{
-		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0039: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008d: Unknown result type (might be due to invalid IL or missing references)
-		base.StateEnter(brain, entity);
-		status = StateStatus.Error;
-		ClearRoamPointUsage(entity);
-		if (brain.PathFinder == null)
-		{
-			return;
-		}
-		status = StateStatus.Error;
-		roamPoint = brain.PathFinder.GetBestRoamPoint(GetRoamAnchorPosition(), ((Component)entity).transform.position, (entity as HumanNPC).eyes.BodyForward(), brain.Navigator.MaxRoamDistanceFromHome, brain.Navigator.BestRoamPointMaxDistance);
-		if ((Object)(object)roamPoint != (Object)null)
-		{
-			if (brain.Navigator.SetDestination(((Component)roamPoint).transform.position, BaseNavigator.NavigationSpeed.Slow))
-			{
-				roamPoint.SetUsedBy(entity);
-				status = StateStatus.Running;
-			}
-			else
-			{
-				roamPoint.SetUsedBy(entity, 600f);
-			}
-		}
-	}
-
-	private void ClearRoamPointUsage(BaseEntity entity)
-	{
-		if ((Object)(object)roamPoint != (Object)null)
-		{
-			roamPoint.ClearIfUsedBy(entity);
-			roamPoint = null;
-		}
-	}
-
-	private void Stop()
-	{
-		brain.Navigator.Stop();
-	}
-
-	public override StateStatus StateThink(float delta, BaseAIBrain brain, BaseEntity entity)
-	{
-		if (status == StateStatus.Error)
-		{
-			return status;
-		}
-		if (brain.Navigator.Moving)
-		{
-			return StateStatus.Running;
-		}
-		PickGoodLookDirection();
-		return StateStatus.Finished;
-	}
-
-	private void PickGoodLookDirection()
-	{
-	}
 }
 
 
