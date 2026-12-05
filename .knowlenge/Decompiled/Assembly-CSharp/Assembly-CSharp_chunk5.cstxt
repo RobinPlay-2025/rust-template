@@ -8512,6 +8512,8 @@ public class BaseVehicleModule : BaseVehicle, IPrefabPreProcess
 
 	private bool prevRefreshVehicleIsLockable;
 
+	private int[] conditionalBits;
+
 	public bool PropagateDamage { get; private set; } = true;
 
 	public NPCMountable NPCMountable => npcMountable;
@@ -8779,6 +8781,7 @@ public class BaseVehicleModule : BaseVehicle, IPrefabPreProcess
 
 	public void RefreshParameters(bool removeMissing = true)
 	{
+		conditionalBits = null;
 		for (int num = conditionals.Count - 1; num >= 0; num--)
 		{
 			ConditionalObject conditionalObject = conditionals[num];
@@ -9040,17 +9043,64 @@ public class BaseVehicleModule : BaseVehicle, IPrefabPreProcess
 
 	public int ShownConditionals()
 	{
+		if (conditionalBits == null)
+		{
+			conditionalBits = ConditionalBits(conditionals);
+		}
 		int num = 0;
 		int num2 = 0;
-		while (conditionals != null && num2 < conditionals.Count && num2 < 30)
+		for (int i = 0; i < conditionalBits.Length; i++)
 		{
-			if (conditionals[num2] != null && ConditionalShows(conditionals[num2], out var _))
+			int num3 = conditionalBits[i];
+			if (num3 >= 0 && (num2 & (1 << num3)) == 0)
 			{
-				num |= 1 << num2;
+				num2 |= 1 << num3;
+				if (ConditionalShows(conditionals[i], out var _))
+				{
+					num |= 1 << num3;
+				}
 			}
-			num2++;
 		}
 		return num;
+	}
+
+	private static int[] ConditionalBits(List<ConditionalObject> list)
+	{
+		int[] array = new int[list?.Count ?? 0];
+		int num = 0;
+		for (int i = 0; i < array.Length; i++)
+		{
+			int j;
+			for (j = 0; j < i && (list[i] == null || list[j] == null || !SameRule(list[i], list[j])); j++)
+			{
+			}
+			array[i] = ((list[i] == null) ? (-1) : ((j < i) ? array[j] : ((num < 30) ? num++ : (-1))));
+		}
+		return array;
+	}
+
+	private static bool SameRule(ConditionalObject a, ConditionalObject b)
+	{
+		ConditionalSocketSettings[] socketSettings = a.socketSettings;
+		int num = ((socketSettings != null) ? socketSettings.Length : 0);
+		if (a.restrictOnHealth == b.restrictOnHealth && (!a.restrictOnHealth || (a.healthRestrictionMin == b.healthRestrictionMin && a.healthRestrictionMax == b.healthRestrictionMax)) && a.restrictOnLockable == b.restrictOnLockable && (!a.restrictOnLockable || a.lockableRestriction == b.lockableRestriction) && a.restrictOnAdjacent == b.restrictOnAdjacent && (!a.restrictOnAdjacent || (a.adjacentRestriction == b.adjacentRestriction && a.adjacentMatch == b.adjacentMatch)))
+		{
+			ConditionalSocketSettings[] socketSettings2 = b.socketSettings;
+			if (num == ((socketSettings2 != null) ? socketSettings2.Length : 0))
+			{
+				for (int i = 0; i < num; i++)
+				{
+					ConditionalSocketSettings conditionalSocketSettings = a.socketSettings[i];
+					ConditionalSocketSettings conditionalSocketSettings2 = b.socketSettings[i];
+					if (conditionalSocketSettings.restrictOnLocation != conditionalSocketSettings2.restrictOnLocation || (conditionalSocketSettings.restrictOnLocation && conditionalSocketSettings.locationRestriction != conditionalSocketSettings2.locationRestriction) || conditionalSocketSettings.restrictOnWheel != conditionalSocketSettings2.restrictOnWheel || (conditionalSocketSettings.restrictOnWheel && conditionalSocketSettings.wheelRestriction != conditionalSocketSettings2.wheelRestriction))
+					{
+						return false;
+					}
+				}
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private bool TryGetAdjacentModuleInFront(out BaseVehicleModule result)
@@ -24732,6 +24782,30 @@ public class CCTV_RC : PoweredRemoteControlEntity, IRemoteControllableClientCall
 
 	public static CCTVWorkQueue WorkQueue = new CCTVWorkQueue();
 
+	private Quaternion _viewPitch;
+
+	private Quaternion _viewYaw;
+
+	private float _viewFovScale = 1f;
+
+	private double _viewTime = double.NegativeInfinity;
+
+	public Quaternion AimPitchRotation => Quaternion.Euler(pitchAmount, 0f, 0f);
+
+	public Quaternion AimYawRotation => Quaternion.Euler(0f, yawAmount, 0f);
+
+	private float AimFovScale
+	{
+		get
+		{
+			if (fovScales == null || fovScales.Length == 0)
+			{
+				return 1f;
+			}
+			return fovScales[fovScaleIndex];
+		}
+	}
+
 	public override bool RequiresMouse => hasPTZ;
 
 	protected override bool EntityCanPing => true;
@@ -24819,16 +24893,56 @@ public class CCTV_RC : PoweredRemoteControlEntity, IRemoteControllableClientCall
 	internal override void DoServerDestroy()
 	{
 		base.DoServerDestroy();
-		if (!skipMoveUpdate)
-		{
-			((PersistentObjectWorkQueue<CCTV_RC>)WorkQueue).Remove(this);
-		}
+		((PersistentObjectWorkQueue<CCTV_RC>)WorkQueue).Remove(this);
 	}
 
 	public override void PostServerLoad()
 	{
 		base.PostServerLoad();
 		UpdateRotation(10000f);
+	}
+
+	private void AdvanceView()
+	{
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
+		double unscaledTimeAsDouble = Time.unscaledTimeAsDouble;
+		float num = (float)(unscaledTimeAsDouble - _viewTime);
+		_viewTime = unscaledTimeAsDouble;
+		_viewPitch = Mathx.Lerp(_viewPitch, AimPitchRotation, clientLerpSpeed, num);
+		_viewYaw = Mathx.Lerp(_viewYaw, AimYawRotation, clientLerpSpeed, num);
+		_viewFovScale = ((fovScales != null && fovScales.Length > 1) ? Mathx.Lerp(_viewFovScale, AimFovScale, zoomLerpSpeed, num) : AimFovScale);
+	}
+
+	public override Matrix4x4 GetEyesMatrix()
+	{
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0032: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0067: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0082: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0092: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a2: Unknown result type (might be due to invalid IL or missing references)
+		AdvanceView();
+		return yaw.parent.localToWorldMatrix * Matrix4x4.TRS(yaw.localPosition, _viewYaw, yaw.localScale) * yaw.worldToLocalMatrix * pitch.parent.localToWorldMatrix * Matrix4x4.TRS(pitch.localPosition, _viewPitch, pitch.localScale) * pitch.worldToLocalMatrix * viewEyes.localToWorldMatrix;
 	}
 
 	public override bool ShouldInheritNetworkGroup()
@@ -24967,6 +25081,17 @@ public class CCTV_RC : PoweredRemoteControlEntity, IRemoteControllableClientCall
 	{
 		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
 		flagsUpdateScope.Set(Flags.Reserved5, base.ViewerCount > 0);
+		if (skipMoveUpdate && !isStatic)
+		{
+			if (base.ViewerCount > 0)
+			{
+				((PersistentObjectWorkQueue<CCTV_RC>)WorkQueue).Add(this);
+			}
+			else
+			{
+				((PersistentObjectWorkQueue<CCTV_RC>)WorkQueue).Remove(this);
+			}
+		}
 	}
 
 	public void ServerTick()
@@ -25046,36 +25171,16 @@ public class CCTV_RC : PoweredRemoteControlEntity, IRemoteControllableClientCall
 
 	public void UpdateRotation(float delta)
 	{
-		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
 		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0075: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
-		Quaternion val = Quaternion.Euler(pitchAmount, 0f, 0f);
-		Quaternion val2 = Quaternion.Euler(0f, yawAmount, 0f);
+		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
 		float num = ((base.isServer && !base.IsBeingControlled) ? serverLerpSpeed : clientLerpSpeed);
-		pitch.localRotation = Mathx.Lerp(pitch.localRotation, val, num, delta);
-		yaw.localRotation = Mathx.Lerp(yaw.localRotation, val2, num, delta);
-		if (fovScales != null && fovScales.Length != 0)
-		{
-			if (fovScales.Length > 1)
-			{
-				fovScaleLerped = Mathx.Lerp(fovScaleLerped, fovScales[fovScaleIndex], zoomLerpSpeed, delta);
-			}
-			else
-			{
-				fovScaleLerped = fovScales[0];
-			}
-		}
-		else
-		{
-			fovScaleLerped = 1f;
-		}
+		pitch.localRotation = Mathx.Lerp(pitch.localRotation, AimPitchRotation, num, delta);
+		yaw.localRotation = Mathx.Lerp(yaw.localRotation, AimYawRotation, num, delta);
+		fovScaleLerped = ((fovScales != null && fovScales.Length > 1) ? Mathx.Lerp(fovScaleLerped, AimFovScale, zoomLerpSpeed, delta) : AimFovScale);
 	}
 
 	public override void Load(LoadInfo info)
@@ -25095,6 +25200,11 @@ public class CCTV_RC : PoweredRemoteControlEntity, IRemoteControllableClientCall
 
 	public override float GetFovScale()
 	{
+		if (base.isServer)
+		{
+			AdvanceView();
+			return _viewFovScale;
+		}
 		return fovScaleLerped;
 	}
 }
@@ -32433,203 +32543,6 @@ public struct CodeLockPreserveInfo
 	public List<ulong> whitelistPlayers;
 
 	public List<ulong> guestPlayers;
-}
-
-
-using System;
-using ConVar;
-using Network;
-using Oxide.Core;
-using UnityEngine;
-using UnityEngine.Assertions;
-
-public class CollectableEasterEgg : BaseEntity, INotifyLOD
-{
-	public Transform artwork;
-
-	public float bounceRange = 0.2f;
-
-	public float bounceSpeed = 1f;
-
-	public GameObjectRef pickupEffect;
-
-	public ItemDefinition itemToGive;
-
-	public GameObject[] vfx;
-
-	[NonSerialized]
-	public ulong ownerUserID;
-
-	private float lastPickupStartTime;
-
-	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
-	{
-		TimeWarning val = TimeWarning.New("CollectableEasterEgg.OnRpcMessage", 0);
-		try
-		{
-			if (rpc == 2436818324u && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - RPC_PickUp"));
-				}
-				TimeWarning val2 = TimeWarning.New("RPC_PickUp", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Conditions", 0);
-					try
-					{
-						if (!RPC_Server.IsVisible.Test(2436818324u, "RPC_PickUp", this, player, 3f))
-						{
-							return true;
-						}
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-					try
-					{
-						val3 = TimeWarning.New("Call", 0);
-						try
-						{
-							RPCMessage rPCMessage = default(RPCMessage);
-							rPCMessage.connection = msg.connection;
-							rPCMessage.player = player;
-							rPCMessage.read = msg.read;
-							RPCMessage msg2 = rPCMessage;
-							RPC_PickUp(msg2);
-						}
-						finally
-						{
-							((IDisposable)val3)?.Dispose();
-						}
-					}
-					catch (Exception ex)
-					{
-						Debug.LogException(ex);
-						player.Kick("RPC Error in RPC_PickUp");
-					}
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-			if (rpc == 2243088389u && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - RPC_StartPickUp"));
-				}
-				TimeWarning val2 = TimeWarning.New("RPC_StartPickUp", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Conditions", 0);
-					try
-					{
-						if (!RPC_Server.IsVisible.Test(2243088389u, "RPC_StartPickUp", this, player, 3f))
-						{
-							return true;
-						}
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-					try
-					{
-						val3 = TimeWarning.New("Call", 0);
-						try
-						{
-							RPCMessage rPCMessage = default(RPCMessage);
-							rPCMessage.connection = msg.connection;
-							rPCMessage.player = player;
-							rPCMessage.read = msg.read;
-							RPCMessage msg3 = rPCMessage;
-							RPC_StartPickUp(msg3);
-						}
-						finally
-						{
-							((IDisposable)val3)?.Dispose();
-						}
-					}
-					catch (Exception ex2)
-					{
-						Debug.LogException(ex2);
-						player.Kick("RPC Error in RPC_StartPickUp");
-					}
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-		return base.OnRpcMessage(player, rpc, msg);
-	}
-
-	public override void ServerInit()
-	{
-		int num = Random.Range(0, 3);
-		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.Local))
-		{
-			flagsUpdateScope.Set(Flags.Reserved1, num == 0);
-			flagsUpdateScope.Set(Flags.Reserved2, num == 1);
-			flagsUpdateScope.Set(Flags.Reserved3, num == 2);
-		}
-		base.ServerInit();
-	}
-
-	[RPC_Server]
-	[RPC_Server.IsVisible(3f)]
-	public void RPC_StartPickUp(RPCMessage msg)
-	{
-		if (!((Object)(object)msg.player == (Object)null))
-		{
-			lastPickupStartTime = Time.realtimeSinceStartup;
-		}
-	}
-
-	[RPC_Server]
-	[RPC_Server.IsVisible(3f)]
-	public void RPC_PickUp(RPCMessage msg)
-	{
-		//IL_00b5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ce: Unknown result type (might be due to invalid IL or missing references)
-		if ((Object)(object)msg.player == (Object)null)
-		{
-			return;
-		}
-		float num = Time.realtimeSinceStartup - lastPickupStartTime;
-		if (!Object.op_Implicit((Object)(object)(msg.player.GetHeldEntity() as EasterBasket)) && (num > 2f || num < 0.8f))
-		{
-			return;
-		}
-		if (Object.op_Implicit((Object)(object)EggHuntEvent.serverEvent))
-		{
-			if (!EggHuntEvent.serverEvent.IsEventActive() || Interface.CallHook("OnEventCollectablePickup", (object)msg.player, (object)this) != null)
-			{
-				return;
-			}
-			EggHuntEvent.serverEvent.OnEggCollected(msg.player, this);
-			int iAmount = 1;
-			msg.player.GiveItem(ItemManager.Create(itemToGive, iAmount, 0uL, isServerSide: true, 0uL));
-		}
-		Effect.server.Run(pickupEffect.resourcePath, ((Component)this).transform.position + Vector3.up * 0.3f, Vector3.up);
-		Kill();
-	}
 }
 
 
