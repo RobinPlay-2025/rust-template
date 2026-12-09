@@ -291,6 +291,69 @@ using UnityEngine;
 
 public abstract class PlayerMeshPaintableSource : BaseMeshPaintableSource
 {
+	public readonly struct DisplayFile : IEquatable<DisplayFile>
+	{
+		public readonly NetworkableId Owner;
+
+		public readonly ulong Part;
+
+		public readonly uint Crc;
+
+		public bool IsValid => Crc != 0;
+
+		public string FileName => $"{Owner.Value}_{Part}_{Crc}.png";
+
+		public DisplayFile(NetworkableId owner, ulong part, uint crc)
+		{
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+			Owner = owner;
+			Part = part;
+			Crc = crc;
+		}
+
+		public bool Equals(DisplayFile other)
+		{
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+			if (Owner == other.Owner && Part == other.Part)
+			{
+				return Crc == other.Crc;
+			}
+			return false;
+		}
+
+		public override bool Equals(object obj)
+		{
+			if (obj is DisplayFile other)
+			{
+				return Equals(other);
+			}
+			return false;
+		}
+
+		public override int GetHashCode()
+		{
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			return HashCode.Combine<NetworkableId, ulong, uint>(Owner, Part, Crc);
+		}
+
+		public override string ToString()
+		{
+			return FileName;
+		}
+
+		public static bool operator ==(DisplayFile a, DisplayFile b)
+		{
+			return a.Equals(b);
+		}
+
+		public static bool operator !=(DisplayFile a, DisplayFile b)
+		{
+			return !a.Equals(b);
+		}
+	}
+
 	private const string TattooKeyword = "_TATTOOENABLED_ON";
 
 	private const string TattooToggleProperty = "_TattooEnabled";
@@ -308,7 +371,7 @@ public abstract class PlayerMeshPaintableSource : BaseMeshPaintableSource
 	private static readonly int HasTattooId = Shader.PropertyToID("_HasTattoo");
 
 	[NonSerialized]
-	public uint loadedCrc;
+	public DisplayFile loadedFile;
 
 	[NonSerialized]
 	public float fade;
@@ -333,11 +396,16 @@ public abstract class PlayerMeshPaintableSource : BaseMeshPaintableSource
 
 	public override void Free()
 	{
-		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		Unload();
+	}
+
+	private void Unload()
+	{
 		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002a: Expected O, but got Unknown
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002f: Expected O, but got Unknown
 		base.Free();
-		loadedCrc = 0u;
+		loadedFile = default(DisplayFile);
 		if (hasTattoo)
 		{
 			object obj = BaseMeshPaintableSource.Block;
@@ -349,20 +417,6 @@ public abstract class PlayerMeshPaintableSource : BaseMeshPaintableSource
 			}
 			ApplyPropertiesToRenderers((MaterialPropertyBlock)obj);
 		}
-	}
-
-	public void LoadForDisplay(byte[] png)
-	{
-		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001f: Expected O, but got Unknown
-		base.Free();
-		texture = new Texture2D(texWidth, texHeight, (TextureFormat)5, true);
-		((Object)texture).name = "MeshPaintableSource_" + ((Object)((Component)this).gameObject).name;
-		((Texture)texture).wrapMode = (TextureWrapMode)1;
-		ImageConversion.LoadImage(texture, png);
-		texture.Compress(false);
-		texture.Apply(false, true);
-		Init();
 	}
 
 	public override void ApplyPropertiesToRenderers(MaterialPropertyBlock block)
@@ -426,6 +480,72 @@ public abstract class PlayerMeshPaintableSource : BaseMeshPaintableSource
 				}
 			}
 		}
+	}
+}
+
+
+using System;
+
+public readonly struct DisplayFile : IEquatable<DisplayFile>
+{
+	public readonly NetworkableId Owner;
+
+	public readonly ulong Part;
+
+	public readonly uint Crc;
+
+	public bool IsValid => Crc != 0;
+
+	public string FileName => $"{Owner.Value}_{Part}_{Crc}.png";
+
+	public DisplayFile(NetworkableId owner, ulong part, uint crc)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+		Owner = owner;
+		Part = part;
+		Crc = crc;
+	}
+
+	public bool Equals(DisplayFile other)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+		if (Owner == other.Owner && Part == other.Part)
+		{
+			return Crc == other.Crc;
+		}
+		return false;
+	}
+
+	public override bool Equals(object obj)
+	{
+		if (obj is DisplayFile other)
+		{
+			return Equals(other);
+		}
+		return false;
+	}
+
+	public override int GetHashCode()
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		return HashCode.Combine<NetworkableId, ulong, uint>(Owner, Part, Crc);
+	}
+
+	public override string ToString()
+	{
+		return FileName;
+	}
+
+	public static bool operator ==(DisplayFile a, DisplayFile b)
+	{
+		return a.Equals(b);
+	}
+
+	public static bool operator !=(DisplayFile a, DisplayFile b)
+	{
+		return !a.Equals(b);
 	}
 }
 
@@ -1860,6 +1980,1741 @@ public class TattooPaletteView : MonoBehaviour, IClientComponent
 	public float spacing = 2f;
 
 	public Color selectedOutline = Color.white;
+}
+
+
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Runtime.CompilerServices;
+using UnityEngine;
+
+public static class TattooPngDecoder
+{
+	private const int SignatureLength = 8;
+
+	private const int ColorTypeRgb = 2;
+
+	private const int ColorTypeRgba = 6;
+
+	public static bool TryReadHeader(byte[] png, out int width, out int height, out int bytesPerPixel)
+	{
+		width = (height = (bytesPerPixel = 0));
+		if (png == null || png.Length < 33 || png[0] != 137 || png[1] != 80 || png[2] != 78 || png[3] != 71)
+		{
+			return false;
+		}
+		if (png[12] != 73 || png[13] != 72 || png[14] != 68 || png[15] != 82)
+		{
+			return false;
+		}
+		width = ReadInt32(png, 16);
+		height = ReadInt32(png, 20);
+		byte b = png[24];
+		byte b2 = png[25];
+		byte b3 = png[28];
+		bytesPerPixel = ((b2 == 6) ? 4 : 3);
+		if (width > 0 && height > 0 && b == 8 && (b2 == 2 || b2 == 6))
+		{
+			return b3 == 0;
+		}
+		return false;
+	}
+
+	public unsafe static void Decode(byte[] png, int width, int height, Color32* output)
+	{
+		//IL_00df: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e4: Unknown result type (might be due to invalid IL or missing references)
+		if (!TryReadHeader(png, out var width2, out var height2, out var bytesPerPixel) || width2 != width || height2 != height)
+		{
+			throw new InvalidDataException("Unsupported PNG");
+		}
+		using DeflateStream deflateStream = new DeflateStream(ReadImageData(png), CompressionMode.Decompress);
+		int num = width * bytesPerPixel;
+		byte[] array = new byte[num];
+		byte[] array2 = new byte[num];
+		for (int i = 0; i < height; i++)
+		{
+			int filter = deflateStream.ReadByte();
+			ReadExactly(deflateStream, array);
+			Unfilter(filter, array, array2, bytesPerPixel);
+			Color32* ptr = (Color32*)((byte*)output + (nint)((height - 1 - i) * width) * (nint)Unsafe.SizeOf<Color32>());
+			fixed (byte* ptr2 = array)
+			{
+				if (bytesPerPixel == 4)
+				{
+					Buffer.MemoryCopy(ptr2, ptr, num, num);
+				}
+				else
+				{
+					for (int j = 0; j < width; j++)
+					{
+						Unsafe.Write((byte*)ptr + (nint)j * (nint)Unsafe.SizeOf<Color32>(), new Color32(ptr2[j * 3], ptr2[j * 3 + 1], ptr2[j * 3 + 2], byte.MaxValue));
+					}
+				}
+			}
+			byte[] array3 = array2;
+			byte[] array4 = array;
+			array = array3;
+			array2 = array4;
+		}
+	}
+
+	private static MemoryStream ReadImageData(byte[] png)
+	{
+		MemoryStream memoryStream = new MemoryStream(png.Length);
+		int num;
+		for (int i = 8; i + 8 <= png.Length; i += 12 + num)
+		{
+			num = ReadInt32(png, i);
+			bool num2 = png[i + 4] == 73 && png[i + 5] == 68 && png[i + 6] == 65 && png[i + 7] == 84;
+			if (num < 0 || (long)i + 12L + num > png.Length)
+			{
+				throw new InvalidDataException("Truncated PNG chunk");
+			}
+			if (num2)
+			{
+				memoryStream.Write(png, i + 8, num);
+			}
+		}
+		if (memoryStream.Length < 2)
+		{
+			throw new InvalidDataException("PNG has no image data");
+		}
+		memoryStream.Position = 2L;
+		return memoryStream;
+	}
+
+	private static void Unfilter(int filter, byte[] row, byte[] previous, int bytesPerPixel)
+	{
+		switch (filter)
+		{
+		case 1:
+		{
+			for (int l = bytesPerPixel; l < row.Length; l++)
+			{
+				row[l] += row[l - bytesPerPixel];
+			}
+			break;
+		}
+		case 2:
+		{
+			for (int j = 0; j < row.Length; j++)
+			{
+				row[j] += previous[j];
+			}
+			break;
+		}
+		case 3:
+		{
+			for (int k = 0; k < row.Length; k++)
+			{
+				int num = ((k >= bytesPerPixel) ? row[k - bytesPerPixel] : 0);
+				row[k] += (byte)(num + previous[k] >> 1);
+			}
+			break;
+		}
+		case 4:
+		{
+			for (int i = 0; i < row.Length; i++)
+			{
+				int left = ((i >= bytesPerPixel) ? row[i - bytesPerPixel] : 0);
+				int upLeft = ((i >= bytesPerPixel) ? previous[i - bytesPerPixel] : 0);
+				row[i] += Paeth(left, previous[i], upLeft);
+			}
+			break;
+		}
+		default:
+			throw new InvalidDataException($"Unknown PNG filter {filter}");
+		case 0:
+			break;
+		}
+	}
+
+	private static byte Paeth(int left, int up, int upLeft)
+	{
+		int num = left + up - upLeft;
+		int num2 = Math.Abs(num - left);
+		int num3 = Math.Abs(num - up);
+		int num4 = Math.Abs(num - upLeft);
+		if (num2 <= num3 && num2 <= num4)
+		{
+			return (byte)left;
+		}
+		if (num3 > num4)
+		{
+			return (byte)upLeft;
+		}
+		return (byte)up;
+	}
+
+	private static void ReadExactly(Stream stream, byte[] buffer)
+	{
+		int num;
+		for (int i = 0; i < buffer.Length; i += num)
+		{
+			num = stream.Read(buffer, i, buffer.Length - i);
+			if (num == 0)
+			{
+				throw new InvalidDataException("PNG image data ended early");
+			}
+		}
+	}
+
+	private static int ReadInt32(byte[] data, int offset)
+	{
+		return (data[offset] << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3];
+	}
+}
+
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using Development.Attributes;
+using Rust;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
+using Unity.Mathematics;
+using UnityEngine;
+
+[BurstCompile]
+[ResetStaticFields]
+public class TattooTextureLoad
+{
+	private struct Dxt5Block
+	{
+		public ulong alpha;
+
+		public ulong color;
+	}
+
+	[BurstCompile]
+	private struct DownsampleJob : IJobParallelFor
+	{
+		[NativeDisableParallelForRestriction]
+		public NativeArray<Color32> pixels;
+
+		public int4 source;
+
+		public int4 target;
+
+		public void Execute(int index)
+		{
+			//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+			//IL_005c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0064: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0069: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0071: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0076: Unknown result type (might be due to invalid IL or missing references)
+			//IL_007b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_007d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0094: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0099: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
+			//IL_008b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c7: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00e1: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00f4: Unknown result type (might be due to invalid IL or missing references)
+			int num = index % target.x * 2;
+			int num2 = index / target.x * 2;
+			int x = math.min(num + 1, source.x - 1);
+			int y = math.min(num2 + 1, source.y - 1);
+			float4 val = Weighted(num, num2) + Weighted(x, num2) + Weighted(num, y) + Weighted(x, y);
+			float3 val2 = ((val.w > 0f) ? (((float4)(ref val)).xyz / val.w) : float3.zero);
+			pixels[target.z + index] = new Color32((byte)math.round(val2.x), (byte)math.round(val2.y), (byte)math.round(val2.z), (byte)math.round(val.w / 4f));
+		}
+
+		private float4 Weighted(int x, int y)
+		{
+			//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+			//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0035: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0041: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0048: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0054: Unknown result type (might be due to invalid IL or missing references)
+			Color32 val = pixels[source.z + y * source.x + x];
+			return new float4(new float3((float)(int)val.r, (float)(int)val.g, (float)(int)val.b) * (float)(int)val.a, (float)(int)val.a);
+		}
+	}
+
+	[BurstCompile]
+	private struct CompressJob : IJobParallelFor
+	{
+		[ReadOnly]
+		public NativeArray<Color32> pixels;
+
+		[ReadOnly]
+		public NativeArray<int4> levels;
+
+		[WriteOnly]
+		public NativeArray<Dxt5Block> blocks;
+
+		public void Execute(int index)
+		{
+			//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+			//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0085: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0086: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0094: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0095: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+			int4 val = levels[0];
+			for (int num = levels.Length - 1; num > 0; num--)
+			{
+				if (index >= levels[num].w)
+				{
+					val = levels[num];
+					break;
+				}
+			}
+			int num2 = index - val.w;
+			int num3 = (val.x + 3) / 4;
+			int2 origin = default(int2);
+			((int2)(ref origin))..ctor(num2 % num3 * 4, num2 / num3 * 4);
+			blocks[index] = new Dxt5Block
+			{
+				alpha = EncodeAlpha(val, origin),
+				color = EncodeColor(val, origin)
+			};
+		}
+
+		private int4 Texel(int4 level, int2 origin, int texel)
+		{
+			//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+			//IL_000a: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0022: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0036: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0059: Unknown result type (might be due to invalid IL or missing references)
+			//IL_005f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0065: Unknown result type (might be due to invalid IL or missing references)
+			int num = math.min(origin.x + (texel & 3), level.x - 1);
+			int num2 = math.min(origin.y + (texel >> 2), level.y - 1);
+			Color32 val = pixels[level.z + num2 * level.x + num];
+			return new int4((int)val.r, (int)val.g, (int)val.b, (int)val.a);
+		}
+
+		private ulong EncodeAlpha(int4 level, int2 origin)
+		{
+			//IL_000d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_000e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+			uint num = 255u;
+			uint num2 = 0u;
+			for (int i = 0; i < 16; i++)
+			{
+				uint w = (uint)Texel(level, origin, i).w;
+				num = math.min(num, w);
+				num2 = math.max(num2, w);
+			}
+			ulong num3 = num2 | ((ulong)num << 8);
+			if (num2 == num)
+			{
+				return num3;
+			}
+			for (int j = 0; j < 16; j++)
+			{
+				int num4 = (int)math.round((float)(Texel(level, origin, j).w - num) * 7f / (float)(num2 - num));
+				num3 |= (ulong)((long)(num4 switch
+				{
+					0 => 1, 
+					7 => 0, 
+					_ => 8 - num4, 
+				}) << 16 + j * 3);
+			}
+			return num3;
+		}
+
+		private ulong EncodeColor(int4 level, int2 origin)
+		{
+			//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0014: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+			//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0036: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0050: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0055: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0058: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0062: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0064: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0065: Unknown result type (might be due to invalid IL or missing references)
+			//IL_006b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0070: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0074: Unknown result type (might be due to invalid IL or missing references)
+			//IL_009d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_009e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a1: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a6: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a8: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00b3: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00b8: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00bd: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00be: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c3: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c5: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00cf: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00d9: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00da: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00db: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00dd: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00e4: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00e9: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00ee: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00ef: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00f1: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00f3: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00ff: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0104: Unknown result type (might be due to invalid IL or missing references)
+			//IL_012f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0130: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0137: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0138: Unknown result type (might be due to invalid IL or missing references)
+			//IL_013f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0141: Unknown result type (might be due to invalid IL or missing references)
+			//IL_014d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_014f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0151: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0165: Unknown result type (might be due to invalid IL or missing references)
+			//IL_016a: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0177: Unknown result type (might be due to invalid IL or missing references)
+			//IL_019b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_019c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_019e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_019f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01b5: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01b6: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01b9: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01be: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01c0: Unknown result type (might be due to invalid IL or missing references)
+			//IL_021b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_021c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_021d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_021f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01cb: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01d0: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01d5: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01ea: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01ef: Unknown result type (might be due to invalid IL or missing references)
+			//IL_01f4: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0230: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0231: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0202: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0207: Unknown result type (might be due to invalid IL or missing references)
+			//IL_020c: Unknown result type (might be due to invalid IL or missing references)
+			float3 val = default(float3);
+			((float3)(ref val))..ctor(0);
+			int num = 0;
+			for (int i = 0; i < 16; i++)
+			{
+				int4 val2 = Texel(level, origin, i);
+				if (val2.w != 0)
+				{
+					val += float3.op_Implicit(((int4)(ref val2)).xyz);
+					num++;
+				}
+			}
+			if (num == 0)
+			{
+				return 0uL;
+			}
+			val /= (float)num;
+			if (IsSingleColor(level, origin))
+			{
+				int4 val3 = Texel(level, origin, FirstVisibleTexel(level, origin));
+				return EncodeSingleColor(((int4)(ref val3)).xyz);
+			}
+			float3 val4 = default(float3);
+			((float3)(ref val4))..ctor(0);
+			float3 val5 = default(float3);
+			((float3)(ref val5))..ctor(0);
+			float3 val6 = default(float3);
+			((float3)(ref val6))..ctor(0);
+			for (int j = 0; j < 16; j++)
+			{
+				int4 val7 = Texel(level, origin, j);
+				if (val7.w != 0)
+				{
+					float3 val8 = float3.op_Implicit(((int4)(ref val7)).xyz) - val;
+					val4 += val8 * val8.x;
+					val5 += val8 * val8.y;
+					val6 += val8 * val8.z;
+				}
+			}
+			float3 val9 = default(float3);
+			((float3)(ref val9))..ctor(1f, 1f, 1f);
+			for (int k = 0; k < 4; k++)
+			{
+				((float3)(ref val9))..ctor(math.dot(val4, val9), math.dot(val5, val9), math.dot(val6, val9));
+				val9 /= math.max(math.cmax(math.abs(val9)), 1E-06f);
+			}
+			if (math.lengthsq(val9) < 1E-06f)
+			{
+				((float3)(ref val9))..ctor(0.299f, 0.587f, 0.114f);
+			}
+			float3 start = val;
+			float3 end = val;
+			float num2 = float.MinValue;
+			float num3 = float.MaxValue;
+			for (int l = 0; l < 16; l++)
+			{
+				int4 val10 = Texel(level, origin, l);
+				if (val10.w != 0)
+				{
+					float num4 = math.dot(float3.op_Implicit(((int4)(ref val10)).xyz), val9);
+					if (num4 > num2)
+					{
+						num2 = num4;
+						start = float3.op_Implicit(((int4)(ref val10)).xyz);
+					}
+					if (num4 < num3)
+					{
+						num3 = num4;
+						end = float3.op_Implicit(((int4)(ref val10)).xyz);
+					}
+				}
+			}
+			int error;
+			ulong num5 = EncodeEndpoints(level, origin, start, end, out error);
+			for (int m = 0; m < 2; m++)
+			{
+				int error2;
+				ulong num6 = Refine(level, origin, num5, out error2);
+				if (error2 >= error)
+				{
+					break;
+				}
+				num5 = num6;
+				error = error2;
+			}
+			return num5;
+		}
+
+		private ulong Refine(int4 level, int2 origin, ulong block, out int error)
+		{
+			//IL_0033: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0034: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0105: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0107: Unknown result type (might be due to invalid IL or missing references)
+			//IL_010c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_010f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0114: Unknown result type (might be due to invalid IL or missing references)
+			//IL_011b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0120: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0122: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0125: Unknown result type (might be due to invalid IL or missing references)
+			//IL_012a: Unknown result type (might be due to invalid IL or missing references)
+			//IL_012c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0131: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0138: Unknown result type (might be due to invalid IL or missing references)
+			//IL_013d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0140: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0141: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0142: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0144: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a7: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00ac: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00b1: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00b6: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00bb: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c0: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c7: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00cc: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00d1: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00db: Unknown result type (might be due to invalid IL or missing references)
+			error = int.MaxValue;
+			float num = 0f;
+			float num2 = 0f;
+			float num3 = 0f;
+			float3 val = default(float3);
+			((float3)(ref val))..ctor(0);
+			float3 val2 = default(float3);
+			((float3)(ref val2))..ctor(0);
+			for (int i = 0; i < 16; i++)
+			{
+				int4 val3 = Texel(level, origin, i);
+				if (val3.w != 0)
+				{
+					float num4 = ((int)(block >> 32 + i * 2) & 3) switch
+					{
+						2 => 2f / 3f, 
+						1 => 0f, 
+						0 => 1f, 
+						_ => 1f / 3f, 
+					};
+					float num5 = 1f - num4;
+					num += num4 * num4;
+					num2 += num5 * num5;
+					num3 += num4 * num5;
+					val += num4 * float3.op_Implicit(((int4)(ref val3)).xyz);
+					val2 += num5 * float3.op_Implicit(((int4)(ref val3)).xyz);
+				}
+			}
+			float num6 = num * num2 - num3 * num3;
+			if (math.abs(num6) < 1E-06f)
+			{
+				return block;
+			}
+			float3 start = (val * num2 - val2 * num3) / num6;
+			float3 end = (val2 * num - val * num3) / num6;
+			return EncodeEndpoints(level, origin, start, end, out error);
+		}
+
+		private ulong EncodeEndpoints(int4 level, int2 origin, float3 start, float3 end, out int error)
+		{
+			//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0023: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0028: Unknown result type (might be due to invalid IL or missing references)
+			//IL_002a: Unknown result type (might be due to invalid IL or missing references)
+			//IL_002b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0030: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0041: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0046: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0051: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0064: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0065: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0068: Unknown result type (might be due to invalid IL or missing references)
+			//IL_006d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0073: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0078: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0080: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0085: Unknown result type (might be due to invalid IL or missing references)
+			//IL_008d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0092: Unknown result type (might be due to invalid IL or missing references)
+			//IL_009b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00e7: Unknown result type (might be due to invalid IL or missing references)
+			ulong num = To565(start);
+			ulong num2 = To565(end);
+			if (num < num2)
+			{
+				ulong num3 = num2;
+				ulong num4 = num;
+				num = num3;
+				num2 = num4;
+			}
+			int3 val = From565(num);
+			int3 val2 = From565(num2);
+			int3 b = (2 * val + val2) / 3;
+			int3 b2 = (val + 2 * val2) / 3;
+			ulong num5 = 0uL;
+			error = 0;
+			int4 val4 = default(int4);
+			for (int i = 0; i < 16; i++)
+			{
+				int4 val3 = Texel(level, origin, i);
+				((int4)(ref val4))..ctor(DistanceSquared(((int4)(ref val3)).xyz, val), DistanceSquared(((int4)(ref val3)).xyz, val2), DistanceSquared(((int4)(ref val3)).xyz, b), DistanceSquared(((int4)(ref val3)).xyz, b2));
+				int num6 = 0;
+				for (int j = 1; j < 4; j++)
+				{
+					if (((int4)(ref val4))[j] < ((int4)(ref val4))[num6])
+					{
+						num6 = j;
+					}
+				}
+				num5 |= (ulong)((long)num6 << i * 2);
+				if (val3.w > 0)
+				{
+					error += ((int4)(ref val4))[num6];
+				}
+			}
+			return num | (num2 << 16) | (num5 << 32);
+		}
+
+		private int FirstVisibleTexel(int4 level, int2 origin)
+		{
+			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0008: Unknown result type (might be due to invalid IL or missing references)
+			for (int i = 0; i < 16; i++)
+			{
+				if (Texel(level, origin, i).w > 0)
+				{
+					return i;
+				}
+			}
+			return 0;
+		}
+
+		private bool IsSingleColor(int4 level, int2 origin)
+		{
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0004: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
+			//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0032: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+			int4 val = Texel(level, origin, FirstVisibleTexel(level, origin));
+			int3 xyz = ((int4)(ref val)).xyz;
+			for (int i = 0; i < 16; i++)
+			{
+				int4 val2 = Texel(level, origin, i);
+				if (val2.w > 0 && math.any(((int4)(ref val2)).xyz != xyz))
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		private static ulong EncodeSingleColor(int3 color)
+		{
+			//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+			//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0025: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+			//IL_002f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0049: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0052: Unknown result type (might be due to invalid IL or missing references)
+			int2 val = NearestThird(color.x, 5);
+			int2 val2 = NearestThird(color.y, 6);
+			int2 val3 = NearestThird(color.z, 5);
+			ulong num = (ulong)((val.x << 11) | (val2.x << 5) | val3.x);
+			ulong num2 = (ulong)((val.y << 11) | (val2.y << 5) | val3.y);
+			if (num == num2)
+			{
+				return num | (num2 << 16);
+			}
+			if (num > num2)
+			{
+				return num | (num2 << 16) | 0xAAAAAAAA00000000uL;
+			}
+			return num2 | (num << 16) | 0xFFFFFFFF00000000uL;
+		}
+
+		private static int2 NearestThird(int value, int bits)
+		{
+			//IL_009a: Unknown result type (might be due to invalid IL or missing references)
+			int num = (1 << bits) - 1;
+			int2 result = default(int2);
+			((int2)(ref result))..ctor(0, 0);
+			int num2 = int.MaxValue;
+			for (int i = 0; i <= num; i++)
+			{
+				int num3 = math.clamp((int)math.round((float)((3 * value - 2 * Expand(i, bits)) * num) / 255f), 0, num);
+				for (int j = math.max(0, num3 - 1); j <= math.min(num, num3 + 1); j++)
+				{
+					int num4 = math.abs((2 * Expand(i, bits) + Expand(j, bits)) / 3 - value);
+					if (num4 < num2)
+					{
+						num2 = num4;
+						((int2)(ref result))..ctor(i, j);
+					}
+				}
+			}
+			return result;
+		}
+
+		private static int Expand(int value, int bits)
+		{
+			if (bits != 5)
+			{
+				return (value << 2) | (value >> 4);
+			}
+			return (value << 3) | (value >> 2);
+		}
+
+		private static int DistanceSquared(int3 a, int3 b)
+		{
+			//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0008: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0009: Unknown result type (might be due to invalid IL or missing references)
+			return math.dot(a - b, a - b);
+		}
+
+		private static ulong To565(float3 color)
+		{
+			//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+			//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0015: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001a: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+			//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0035: Unknown result type (might be due to invalid IL or missing references)
+			float3 val = math.clamp(math.round(color), float3.op_Implicit(0f), float3.op_Implicit(255f));
+			return To565(new int3((int)val.x, (int)val.y, (int)val.z));
+		}
+
+		private static ulong To565(int3 color)
+		{
+			//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0012: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0025: Unknown result type (might be due to invalid IL or missing references)
+			int num = (color.x * 31 + 127) / 255;
+			int num2 = (color.y * 63 + 127) / 255;
+			int num3 = (color.z * 31 + 127) / 255;
+			return (ulong)((num << 11) | (num2 << 5) | num3);
+		}
+
+		private static int3 From565(ulong color)
+		{
+			//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+			int num = (int)(color >> 11) & 0x1F;
+			int num2 = (int)(color >> 5) & 0x3F;
+			int num3 = (int)color & 0x1F;
+			return new int3((num << 3) | (num >> 2), (num2 << 2) | (num2 >> 4), (num3 << 3) | (num3 >> 2));
+		}
+	}
+
+	private static readonly List<TattooTextureLoad> releasing = new List<TattooTextureLoad>();
+
+	private static Coroutine releasePump;
+
+	private NativeArray<Color32> pixels;
+
+	private NativeArray<Dxt5Block> blocks;
+
+	private NativeArray<int4> levels;
+
+	private readonly int maxWidth;
+
+	private readonly int maxHeight;
+
+	private readonly Task decode;
+
+	private int width;
+
+	private int height;
+
+	private int blockCount;
+
+	private JobHandle compress;
+
+	private bool compressing;
+
+	private bool released;
+
+	public unsafe TattooTextureLoad(string path, int maxWidth, int maxHeight)
+	{
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0032: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0045: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005a: Unknown result type (might be due to invalid IL or missing references)
+		TattooTextureLoad tattooTextureLoad = this;
+		this.maxWidth = maxWidth;
+		this.maxHeight = maxHeight;
+		CountMips(maxWidth, maxHeight, default(NativeArray<int4>), out var pixelCount, out var num);
+		pixels = new NativeArray<Color32>(pixelCount, (Allocator)4, (NativeArrayOptions)0);
+		blocks = new NativeArray<Dxt5Block>(num, (Allocator)4, (NativeArrayOptions)0);
+		IntPtr output = (IntPtr)NativeArrayUnsafeUtility.GetUnsafePtr<Color32>(pixels);
+		decode = Task.Run(delegate
+		{
+			tattooTextureLoad.Decode(path, (Color32*)(void*)output);
+		});
+	}
+
+	public bool IsDone()
+	{
+		if (!decode.IsCompleted)
+		{
+			return false;
+		}
+		if (decode.IsFaulted)
+		{
+			return true;
+		}
+		if (!compressing)
+		{
+			ScheduleCompress();
+			compressing = true;
+			return false;
+		}
+		return ((JobHandle)(ref compress)).IsCompleted;
+	}
+
+	public Texture2D TakeTexture(int skipMips = 0)
+	{
+		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0072: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0079: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0085: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009f: Expected O, but got Unknown
+		if (decode.IsFaulted || !compressing)
+		{
+			return null;
+		}
+		TimeWarning val = TimeWarning.New("Tattoo.Upload", 0);
+		try
+		{
+			((JobHandle)(ref compress)).Complete();
+			int4 val2 = levels[math.min(skipMips, levels.Length - 1)];
+			Texture2D val3 = new Texture2D(val2.x, val2.y, (TextureFormat)12, MipCount(val2.x, val2.y), false);
+			val3.LoadRawTextureData<Dxt5Block>(blocks.GetSubArray(val2.w, blockCount - val2.w));
+			val3.Apply(false, true);
+			return val3;
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+	}
+
+	public void Release()
+	{
+		if (released)
+		{
+			return;
+		}
+		released = true;
+		if (!TryDispose())
+		{
+			releasing.Add(this);
+			if (releasePump == null)
+			{
+				releasePump = ((MonoBehaviour)Global.Runner).StartCoroutine(DisposeReleased());
+			}
+		}
+	}
+
+	private static IEnumerator DisposeReleased()
+	{
+		while (releasing.Count > 0)
+		{
+			releasing.RemoveAll((TattooTextureLoad load) => load.TryDispose());
+			yield return null;
+		}
+		releasePump = null;
+	}
+
+	private bool TryDispose()
+	{
+		if (!decode.IsCompleted || (compressing && !((JobHandle)(ref compress)).IsCompleted))
+		{
+			return false;
+		}
+		((JobHandle)(ref compress)).Complete();
+		pixels.Dispose();
+		blocks.Dispose();
+		if (levels.IsCreated)
+		{
+			levels.Dispose();
+		}
+		return true;
+	}
+
+	private unsafe void Decode(string path, Color32* output)
+	{
+		byte[] png = File.ReadAllBytes(path);
+		if (!TattooPngDecoder.TryReadHeader(png, out var num, out var num2, out var _) || num > maxWidth || num2 > maxHeight || num % 4 != 0 || num2 % 4 != 0)
+		{
+			throw new InvalidDataException("Unsupported PNG");
+		}
+		TattooPngDecoder.Decode(png, num, num2, output);
+		width = num;
+		height = num2;
+	}
+
+	private void ScheduleCompress()
+	{
+		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0076: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0082: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0090: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ce: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00db: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ef: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f5: Unknown result type (might be due to invalid IL or missing references)
+		levels = new NativeArray<int4>(MipCount(width, height), (Allocator)4, (NativeArrayOptions)1);
+		CountMips(width, height, levels, out var _, out blockCount);
+		JobHandle val = default(JobHandle);
+		for (int i = 1; i < levels.Length; i++)
+		{
+			int4 val2 = levels[i];
+			DownsampleJob downsampleJob = default(DownsampleJob);
+			downsampleJob.pixels = pixels;
+			downsampleJob.source = levels[i - 1];
+			downsampleJob.target = val2;
+			val = IJobParallelForExtensions.Schedule<DownsampleJob>(downsampleJob, val2.x * val2.y, 1024, val);
+		}
+		compress = IJobParallelForExtensions.Schedule<CompressJob>(new CompressJob
+		{
+			pixels = pixels,
+			levels = levels,
+			blocks = blocks
+		}, blockCount, 64, val);
+		JobHandle.ScheduleBatchedJobs();
+	}
+
+	private static int MipCount(int width, int height)
+	{
+		return 1 + (int)math.floor(math.log2((float)math.max(width, height)));
+	}
+
+	private static void CountMips(int width, int height, NativeArray<int4> levels, out int pixelCount, out int blockCount)
+	{
+		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+		pixelCount = 0;
+		blockCount = 0;
+		for (int i = 0; i < MipCount(width, height); i++)
+		{
+			int num = math.max(1, width >> i);
+			int num2 = math.max(1, height >> i);
+			if (levels.IsCreated)
+			{
+				levels[i] = new int4(num, num2, pixelCount, blockCount);
+			}
+			pixelCount += num * num2;
+			blockCount += (num + 3) / 4 * ((num2 + 3) / 4);
+		}
+	}
+}
+
+
+private struct Dxt5Block
+{
+	public ulong alpha;
+
+	public ulong color;
+}
+
+
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
+using UnityEngine;
+
+[BurstCompile]
+private struct DownsampleJob : IJobParallelFor
+{
+	[NativeDisableParallelForRestriction]
+	public NativeArray<Color32> pixels;
+
+	public int4 source;
+
+	public int4 target;
+
+	public void Execute(int index)
+	{
+		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0064: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0069: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0071: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0076: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0094: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0099: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f4: Unknown result type (might be due to invalid IL or missing references)
+		int num = index % target.x * 2;
+		int num2 = index / target.x * 2;
+		int x = math.min(num + 1, source.x - 1);
+		int y = math.min(num2 + 1, source.y - 1);
+		float4 val = Weighted(num, num2) + Weighted(x, num2) + Weighted(num, y) + Weighted(x, y);
+		float3 val2 = ((val.w > 0f) ? (((float4)(ref val)).xyz / val.w) : float3.zero);
+		pixels[target.z + index] = new Color32((byte)math.round(val2.x), (byte)math.round(val2.y), (byte)math.round(val2.z), (byte)math.round(val.w / 4f));
+	}
+
+	private float4 Weighted(int x, int y)
+	{
+		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0048: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
+		Color32 val = pixels[source.z + y * source.x + x];
+		return new float4(new float3((float)(int)val.r, (float)(int)val.g, (float)(int)val.b) * (float)(int)val.a, (float)(int)val.a);
+	}
+}
+
+
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
+using UnityEngine;
+
+[BurstCompile]
+private struct CompressJob : IJobParallelFor
+{
+	[ReadOnly]
+	public NativeArray<Color32> pixels;
+
+	[ReadOnly]
+	public NativeArray<int4> levels;
+
+	[WriteOnly]
+	public NativeArray<Dxt5Block> blocks;
+
+	public void Execute(int index)
+	{
+		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0085: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0086: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0094: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0095: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+		int4 val = levels[0];
+		for (int num = levels.Length - 1; num > 0; num--)
+		{
+			if (index >= levels[num].w)
+			{
+				val = levels[num];
+				break;
+			}
+		}
+		int num2 = index - val.w;
+		int num3 = (val.x + 3) / 4;
+		int2 origin = default(int2);
+		((int2)(ref origin))..ctor(num2 % num3 * 4, num2 / num3 * 4);
+		blocks[index] = new Dxt5Block
+		{
+			alpha = EncodeAlpha(val, origin),
+			color = EncodeColor(val, origin)
+		};
+	}
+
+	private int4 Texel(int4 level, int2 origin, int texel)
+	{
+		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0059: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0065: Unknown result type (might be due to invalid IL or missing references)
+		int num = math.min(origin.x + (texel & 3), level.x - 1);
+		int num2 = math.min(origin.y + (texel >> 2), level.y - 1);
+		Color32 val = pixels[level.z + num2 * level.x + num];
+		return new int4((int)val.r, (int)val.g, (int)val.b, (int)val.a);
+	}
+
+	private ulong EncodeAlpha(int4 level, int2 origin)
+	{
+		//IL_000d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+		uint num = 255u;
+		uint num2 = 0u;
+		for (int i = 0; i < 16; i++)
+		{
+			uint w = (uint)Texel(level, origin, i).w;
+			num = math.min(num, w);
+			num2 = math.max(num2, w);
+		}
+		ulong num3 = num2 | ((ulong)num << 8);
+		if (num2 == num)
+		{
+			return num3;
+		}
+		for (int j = 0; j < 16; j++)
+		{
+			int num4 = (int)math.round((float)(Texel(level, origin, j).w - num) * 7f / (float)(num2 - num));
+			num3 |= (ulong)((long)(num4 switch
+			{
+				0 => 1, 
+				7 => 0, 
+				_ => 8 - num4, 
+			}) << 16 + j * 3);
+		}
+		return num3;
+	}
+
+	private ulong EncodeColor(int4 level, int2 origin)
+	{
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0058: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0062: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0064: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0065: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0070: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0074: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00bd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00be: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cf: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00da: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00db: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00dd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ee: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ef: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ff: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0104: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0130: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0137: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0138: Unknown result type (might be due to invalid IL or missing references)
+		//IL_013f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0141: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0151: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0165: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0177: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01be: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01c0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_021b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_021c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_021d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_021f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01cb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01d0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01d5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ea: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ef: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01f4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0230: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0231: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0202: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0207: Unknown result type (might be due to invalid IL or missing references)
+		//IL_020c: Unknown result type (might be due to invalid IL or missing references)
+		float3 val = default(float3);
+		((float3)(ref val))..ctor(0);
+		int num = 0;
+		for (int i = 0; i < 16; i++)
+		{
+			int4 val2 = Texel(level, origin, i);
+			if (val2.w != 0)
+			{
+				val += float3.op_Implicit(((int4)(ref val2)).xyz);
+				num++;
+			}
+		}
+		if (num == 0)
+		{
+			return 0uL;
+		}
+		val /= (float)num;
+		if (IsSingleColor(level, origin))
+		{
+			int4 val3 = Texel(level, origin, FirstVisibleTexel(level, origin));
+			return EncodeSingleColor(((int4)(ref val3)).xyz);
+		}
+		float3 val4 = default(float3);
+		((float3)(ref val4))..ctor(0);
+		float3 val5 = default(float3);
+		((float3)(ref val5))..ctor(0);
+		float3 val6 = default(float3);
+		((float3)(ref val6))..ctor(0);
+		for (int j = 0; j < 16; j++)
+		{
+			int4 val7 = Texel(level, origin, j);
+			if (val7.w != 0)
+			{
+				float3 val8 = float3.op_Implicit(((int4)(ref val7)).xyz) - val;
+				val4 += val8 * val8.x;
+				val5 += val8 * val8.y;
+				val6 += val8 * val8.z;
+			}
+		}
+		float3 val9 = default(float3);
+		((float3)(ref val9))..ctor(1f, 1f, 1f);
+		for (int k = 0; k < 4; k++)
+		{
+			((float3)(ref val9))..ctor(math.dot(val4, val9), math.dot(val5, val9), math.dot(val6, val9));
+			val9 /= math.max(math.cmax(math.abs(val9)), 1E-06f);
+		}
+		if (math.lengthsq(val9) < 1E-06f)
+		{
+			((float3)(ref val9))..ctor(0.299f, 0.587f, 0.114f);
+		}
+		float3 start = val;
+		float3 end = val;
+		float num2 = float.MinValue;
+		float num3 = float.MaxValue;
+		for (int l = 0; l < 16; l++)
+		{
+			int4 val10 = Texel(level, origin, l);
+			if (val10.w != 0)
+			{
+				float num4 = math.dot(float3.op_Implicit(((int4)(ref val10)).xyz), val9);
+				if (num4 > num2)
+				{
+					num2 = num4;
+					start = float3.op_Implicit(((int4)(ref val10)).xyz);
+				}
+				if (num4 < num3)
+				{
+					num3 = num4;
+					end = float3.op_Implicit(((int4)(ref val10)).xyz);
+				}
+			}
+		}
+		int error;
+		ulong num5 = EncodeEndpoints(level, origin, start, end, out error);
+		for (int m = 0; m < 2; m++)
+		{
+			int error2;
+			ulong num6 = Refine(level, origin, num5, out error2);
+			if (error2 >= error)
+			{
+				break;
+			}
+			num5 = num6;
+			error = error2;
+		}
+		return num5;
+	}
+
+	private ulong Refine(int4 level, int2 origin, ulong block, out int error)
+	{
+		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0105: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0107: Unknown result type (might be due to invalid IL or missing references)
+		//IL_010c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_010f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0114: Unknown result type (might be due to invalid IL or missing references)
+		//IL_011b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0120: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0122: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0125: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0131: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0138: Unknown result type (might be due to invalid IL or missing references)
+		//IL_013d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0140: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0141: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0142: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0144: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ac: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00bb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00db: Unknown result type (might be due to invalid IL or missing references)
+		error = int.MaxValue;
+		float num = 0f;
+		float num2 = 0f;
+		float num3 = 0f;
+		float3 val = default(float3);
+		((float3)(ref val))..ctor(0);
+		float3 val2 = default(float3);
+		((float3)(ref val2))..ctor(0);
+		for (int i = 0; i < 16; i++)
+		{
+			int4 val3 = Texel(level, origin, i);
+			if (val3.w != 0)
+			{
+				float num4 = ((int)(block >> 32 + i * 2) & 3) switch
+				{
+					2 => 2f / 3f, 
+					1 => 0f, 
+					0 => 1f, 
+					_ => 1f / 3f, 
+				};
+				float num5 = 1f - num4;
+				num += num4 * num4;
+				num2 += num5 * num5;
+				num3 += num4 * num5;
+				val += num4 * float3.op_Implicit(((int4)(ref val3)).xyz);
+				val2 += num5 * float3.op_Implicit(((int4)(ref val3)).xyz);
+			}
+		}
+		float num6 = num * num2 - num3 * num3;
+		if (math.abs(num6) < 1E-06f)
+		{
+			return block;
+		}
+		float3 start = (val * num2 - val2 * num3) / num6;
+		float3 end = (val2 * num - val * num3) / num6;
+		return EncodeEndpoints(level, origin, start, end, out error);
+	}
+
+	private ulong EncodeEndpoints(int4 level, int2 origin, float3 start, float3 end, out int error)
+	{
+		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0023: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0046: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0051: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0064: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0065: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0080: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0085: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0092: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e7: Unknown result type (might be due to invalid IL or missing references)
+		ulong num = To565(start);
+		ulong num2 = To565(end);
+		if (num < num2)
+		{
+			ulong num3 = num2;
+			ulong num4 = num;
+			num = num3;
+			num2 = num4;
+		}
+		int3 val = From565(num);
+		int3 val2 = From565(num2);
+		int3 b = (2 * val + val2) / 3;
+		int3 b2 = (val + 2 * val2) / 3;
+		ulong num5 = 0uL;
+		error = 0;
+		int4 val4 = default(int4);
+		for (int i = 0; i < 16; i++)
+		{
+			int4 val3 = Texel(level, origin, i);
+			((int4)(ref val4))..ctor(DistanceSquared(((int4)(ref val3)).xyz, val), DistanceSquared(((int4)(ref val3)).xyz, val2), DistanceSquared(((int4)(ref val3)).xyz, b), DistanceSquared(((int4)(ref val3)).xyz, b2));
+			int num6 = 0;
+			for (int j = 1; j < 4; j++)
+			{
+				if (((int4)(ref val4))[j] < ((int4)(ref val4))[num6])
+				{
+					num6 = j;
+				}
+			}
+			num5 |= (ulong)((long)num6 << i * 2);
+			if (val3.w > 0)
+			{
+				error += ((int4)(ref val4))[num6];
+			}
+		}
+		return num | (num2 << 16) | (num5 << 32);
+	}
+
+	private int FirstVisibleTexel(int4 level, int2 origin)
+	{
+		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0008: Unknown result type (might be due to invalid IL or missing references)
+		for (int i = 0; i < 16; i++)
+		{
+			if (Texel(level, origin, i).w > 0)
+			{
+				return i;
+			}
+		}
+		return 0;
+	}
+
+	private bool IsSingleColor(int4 level, int2 origin)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0004: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0032: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0037: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+		int4 val = Texel(level, origin, FirstVisibleTexel(level, origin));
+		int3 xyz = ((int4)(ref val)).xyz;
+		for (int i = 0; i < 16; i++)
+		{
+			int4 val2 = Texel(level, origin, i);
+			if (val2.w > 0 && math.any(((int4)(ref val2)).xyz != xyz))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static ulong EncodeSingleColor(int3 color)
+	{
+		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
+		int2 val = NearestThird(color.x, 5);
+		int2 val2 = NearestThird(color.y, 6);
+		int2 val3 = NearestThird(color.z, 5);
+		ulong num = (ulong)((val.x << 11) | (val2.x << 5) | val3.x);
+		ulong num2 = (ulong)((val.y << 11) | (val2.y << 5) | val3.y);
+		if (num == num2)
+		{
+			return num | (num2 << 16);
+		}
+		if (num > num2)
+		{
+			return num | (num2 << 16) | 0xAAAAAAAA00000000uL;
+		}
+		return num2 | (num << 16) | 0xFFFFFFFF00000000uL;
+	}
+
+	private static int2 NearestThird(int value, int bits)
+	{
+		//IL_009a: Unknown result type (might be due to invalid IL or missing references)
+		int num = (1 << bits) - 1;
+		int2 result = default(int2);
+		((int2)(ref result))..ctor(0, 0);
+		int num2 = int.MaxValue;
+		for (int i = 0; i <= num; i++)
+		{
+			int num3 = math.clamp((int)math.round((float)((3 * value - 2 * Expand(i, bits)) * num) / 255f), 0, num);
+			for (int j = math.max(0, num3 - 1); j <= math.min(num, num3 + 1); j++)
+			{
+				int num4 = math.abs((2 * Expand(i, bits) + Expand(j, bits)) / 3 - value);
+				if (num4 < num2)
+				{
+					num2 = num4;
+					((int2)(ref result))..ctor(i, j);
+				}
+			}
+		}
+		return result;
+	}
+
+	private static int Expand(int value, int bits)
+	{
+		if (bits != 5)
+		{
+			return (value << 2) | (value >> 4);
+		}
+		return (value << 3) | (value >> 2);
+	}
+
+	private static int DistanceSquared(int3 a, int3 b)
+	{
+		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0008: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
+		return math.dot(a - b, a - b);
+	}
+
+	private static ulong To565(float3 color)
+	{
+		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
+		float3 val = math.clamp(math.round(color), float3.op_Implicit(0f), float3.op_Implicit(255f));
+		return To565(new int3((int)val.x, (int)val.y, (int)val.z));
+	}
+
+	private static ulong To565(int3 color)
+	{
+		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
+		int num = (color.x * 31 + 127) / 255;
+		int num2 = (color.y * 63 + 127) / 255;
+		int num3 = (color.z * 31 + 127) / 255;
+		return (ulong)((num << 11) | (num2 << 5) | num3);
+	}
+
+	private static int3 From565(ulong color)
+	{
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+		int num = (int)(color >> 11) & 0x1F;
+		int num2 = (int)(color >> 5) & 0x3F;
+		int num3 = (int)color & 0x1F;
+		return new int3((num << 3) | (num >> 2), (num2 << 2) | (num2 >> 4), (num3 << 3) | (num3 >> 2));
+	}
 }
 
 
@@ -17704,7 +19559,7 @@ public class ScreenBounceFade : BaseScreenShake
 		float num = 1f - normalisedDistance;
 		bounceTime += Time.deltaTime * bounceSpeed.Evaluate(delta);
 		float num2 = distanceFalloff.Evaluate(normalisedDistance);
-		float num3 = bounceScale.Evaluate(delta) * 0.1f * num2 * scale * timeFalloff.Evaluate(delta);
+		float num3 = bounceScale.Evaluate(delta) * 0.02f * num2 * scale * timeFalloff.Evaluate(delta);
 		bounceVelocity.x = Mathf.Sin(bounceTime * 20f) * num3;
 		bounceVelocity.y = Mathf.Cos(bounceTime * 25f) * num3;
 		bounceVelocity.z = 0f;
@@ -25085,3916 +26940,6 @@ public class ApartmentOccludeeComponent : MonoBehaviour
 	public Vector3 LocalPosition;
 
 	public float Radius;
-}
-
-
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Threading;
-using ConVar;
-using Facepunch;
-using Facepunch.Extend;
-using Facepunch.Rust;
-using Network;
-using ProtoBuf;
-using UnityEngine;
-
-public class ApartmentRoom : BaseEntity
-{
-	[Serializable]
-	private class FurnitureSpawn
-	{
-		public string Prefab;
-
-		public Vector3 LocalPosition;
-
-		public Quaternion LocalRotation;
-
-		public Vector3 LocalScale;
-	}
-
-	public enum ApartmentAuth
-	{
-		Default,
-		Loot,
-		EnterApartment
-	}
-
-	[NonSerialized]
-	public NetworkableId UpkeepTerminalId;
-
-	private ApartmentUpkeepTerminal apartmentUpkeepTerminal;
-
-	private Action _delayedUpdateCallback;
-
-	private float outstandingRent;
-
-	private float timeRentOverdue;
-
-	private float lastRentPaymentTime;
-
-	private static float UpkeepTick = 1800f;
-
-	public static readonly Flags Flag_IsRented = Flags.Reserved1;
-
-	public static readonly Flags Flag_BreakIn = Flags.Reserved2;
-
-	public GameObject[] FurnitureObjects;
-
-	private HashSet<ulong> owners = new HashSet<ulong>();
-
-	public ApartmentDoor FrontDoor;
-
-	public ApartmentSize Size;
-
-	public string RoomNumber;
-
-	public Transform TeleportAnchor;
-
-	public int PurchaseCost;
-
-	public Transform CameraAnchor;
-
-	public int MinimumRent;
-
-	public ApartmentOccludeeComponent OcludeeOverride;
-
-	public TriggerInvisibleDoorToggle invisibleBarrier;
-
-	public Transform invisibleBarrierEjectLocation;
-
-	[NonSerialized]
-	public int UpkeepSeconds;
-
-	[NonSerialized]
-	public bool ClientIsAuthed;
-
-	[NonSerialized]
-	private int cachedStorageCapacity = -1;
-
-	[NonSerialized]
-	public List<BaseEntity> Furniture = new List<BaseEntity>();
-
-	[SerializeField]
-	[HideInInspector]
-	private List<FurnitureSpawn> furnitureSpawns = new List<FurnitureSpawn>();
-
-	private TriggerSafeZoneOverride safeZoneOverrideTrigger;
-
-	private EntityRef<ApartmentBuilding> __sync_Building;
-
-	public float CachedDailyUpkeep { get; set; }
-
-	public ApartmentUpkeepTerminal UpkeepTerminal => apartmentUpkeepTerminal;
-
-	[Sync(Autosave = true)]
-	public EntityRef<ApartmentBuilding> Building
-	{
-		[CompilerGenerated]
-		get
-		{
-			return __sync_Building;
-		}
-		[CompilerGenerated]
-		set
-		{
-			if (!IsSyncVarEqual(__sync_Building, value))
-			{
-				__sync_Building = value;
-				byte nameID = __GetWeaverID("Building");
-				QueueSyncVar(nameID);
-			}
-		}
-	}
-
-	public IReadOnlyCollection<ulong> Owners => owners;
-
-	public override void Save(SaveInfo info)
-	{
-		//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00cd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0122: Unknown result type (might be due to invalid IL or missing references)
-		base.Save(info);
-		ApartmentRoom val = Pool.Get<ApartmentRoom>();
-		info.msg.apartmentRoom = val;
-		val.roomNumber = RoomNumber;
-		bool flag = info.forConnection != null && IsAuthed(info.forConnection.userid);
-		if (flag)
-		{
-			val.upkeepSeconds = GetUpkeepSecondsServer(cached: false);
-			val.dailyUpkeepCost = CachedDailyUpkeep;
-		}
-		if (info.forDisk || flag || CanBypassInvisibleBarrier(info.forConnection.userid))
-		{
-			val.owners = Pool.Get<List<ulong>>();
-			val.owners.AddRange(owners);
-		}
-		if (!info.forDisk)
-		{
-			return;
-		}
-		val.upkeepTerminalId = (NetworkableId)(((Object)(object)apartmentUpkeepTerminal != (Object)null) ? apartmentUpkeepTerminal.net.ID : default(NetworkableId));
-		val.timeRentOverdue = timeRentOverdue;
-		val.outstandingRent = outstandingRent;
-		val.furnitureIds = Pool.Get<List<NetworkableId>>();
-		foreach (BaseEntity item in Furniture)
-		{
-			if (!item.IsDestroyed)
-			{
-				val.furnitureIds.Add(item.net.ID);
-			}
-		}
-	}
-
-	public override void Load(LoadInfo info)
-	{
-		//IL_0182: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0187: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00dd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0114: Unknown result type (might be due to invalid IL or missing references)
-		base.Load(info);
-		if (info.msg.apartmentRoom != null)
-		{
-			RoomNumber = info.msg.apartmentRoom.roomNumber;
-		}
-		if (base.isServer)
-		{
-			SetStaticFurnitureVisible(HasFlag(Flag_IsRented));
-		}
-		owners.Clear();
-		if (info.msg.apartmentRoom.owners != null)
-		{
-			foreach (ulong owner in info.msg.apartmentRoom.owners)
-			{
-				owners.Add(owner);
-			}
-		}
-		if (!base.isServer)
-		{
-			return;
-		}
-		if (info.msg.apartmentRoom.furnitureIds != null)
-		{
-			foreach (NetworkableId furnitureId in info.msg.apartmentRoom.furnitureIds)
-			{
-				BaseEntity baseEntity = BaseNetworkable.serverEntities.Find(furnitureId) as BaseEntity;
-				if ((Object)(object)baseEntity != (Object)null)
-				{
-					Furniture.Add(baseEntity);
-				}
-				else
-				{
-					Debug.LogError((object)$"Apartment {this} couldn't find furniture with ID '{furnitureId}' when loading");
-				}
-			}
-		}
-		SetFlagLocal(Flag_BreakIn, b: false);
-		timeRentOverdue = info.msg.apartmentRoom.timeRentOverdue;
-		outstandingRent = info.msg.apartmentRoom.outstandingRent;
-		UpkeepTerminalId = info.msg.apartmentRoom.upkeepTerminalId;
-	}
-
-	public override bool CanUseNetworkCache(Connection connection)
-	{
-		if (CanBypassInvisibleBarrier(connection.userid))
-		{
-			return false;
-		}
-		return !IsAuthed(connection.userid);
-	}
-
-	public override void PostMapEntitySpawn()
-	{
-		base.PostMapEntitySpawn();
-		OnLoaded(loadingSave: false);
-	}
-
-	public override void PostServerLoad()
-	{
-		base.PostServerLoad();
-		OnLoaded(loadingSave: true);
-	}
-
-	private void OnLoaded(bool loadingSave)
-	{
-		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0074: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0081: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0090: Unknown result type (might be due to invalid IL or missing references)
-		foreach (BaseEntity item in Furniture)
-		{
-			PostFurnitureSpawnedOrLoaded(item);
-		}
-		SetupFrontDoor(loadingSave);
-		apartmentUpkeepTerminal = BaseNetworkable.serverEntities.Find(UpkeepTerminalId) as ApartmentUpkeepTerminal;
-		if ((Object)(object)apartmentUpkeepTerminal != (Object)null)
-		{
-			apartmentUpkeepTerminal.Apartment = this;
-		}
-		else if (UpkeepTerminalId != default(NetworkableId))
-		{
-			Debug.LogError((object)$"Apartment {this} couldn't find its upkeep terminal with ID '{UpkeepTerminalId}' when loading");
-		}
-	}
-
-	private void PostFurnitureSpawnedOrLoaded(BaseEntity entity)
-	{
-		if (entity is StorageContainer container)
-		{
-			SubscribeToUpkeepUpdates(container);
-		}
-		MakeEntityStatic(entity);
-		if (entity is Fridge fridge)
-		{
-			fridge.SetFlagLocal(Flags.Reserved8, b: true);
-		}
-		if (entity is Telephone telephone)
-		{
-			telephone.SetFlagLocal(Flags.Reserved8, b: true);
-		}
-	}
-
-	private void AddDelayedUpdate()
-	{
-		if (_delayedUpdateCallback == null)
-		{
-			_delayedUpdateCallback = DelayedUpdate;
-		}
-		if (((FacepunchBehaviour)this).IsInvoking(_delayedUpdateCallback))
-		{
-			((FacepunchBehaviour)this).CancelInvoke(_delayedUpdateCallback);
-		}
-		((FacepunchBehaviour)this).Invoke(_delayedUpdateCallback, 1f);
-	}
-
-	private void DelayedUpdate()
-	{
-		UpdateUpkeep();
-		SendNetworkUpdate();
-	}
-
-	private void CancelDelayedUpdate()
-	{
-		if (_delayedUpdateCallback == null)
-		{
-			_delayedUpdateCallback = DelayedUpdate;
-		}
-		if (((FacepunchBehaviour)this).IsInvoking(_delayedUpdateCallback))
-		{
-			((FacepunchBehaviour)this).CancelInvoke(_delayedUpdateCallback);
-		}
-	}
-
-	private void SubscribeToUpkeepUpdates(StorageContainer container)
-	{
-		ItemContainer inventory = container.inventory;
-		inventory.onItemAddedRemoved = (Action<Item, bool, BasePlayer>)Delegate.Remove(inventory.onItemAddedRemoved, new Action<Item, bool, BasePlayer>(OnFurnitureInventoryAddedRemoved));
-		ItemContainer inventory2 = container.inventory;
-		inventory2.onItemAddedRemoved = (Action<Item, bool, BasePlayer>)Delegate.Combine(inventory2.onItemAddedRemoved, new Action<Item, bool, BasePlayer>(OnFurnitureInventoryAddedRemoved));
-		container.inventory.onDirty -= OnFurnitureInventoryDirty;
-		container.inventory.onDirty += OnFurnitureInventoryDirty;
-	}
-
-	private int GetUpkeepSecondsServer(bool cached)
-	{
-		if (!cached)
-		{
-			UpdateUpkeep();
-		}
-		return UpkeepSeconds;
-	}
-
-	private void UpdateUpkeep()
-	{
-		UpkeepSeconds = CalculateUpkeepSeconds();
-	}
-
-	private int CalculateUpkeepSeconds()
-	{
-		int scrapForUpkeep = GetScrapForUpkeep();
-		CachedDailyUpkeep = GetDailyUpkeepCost();
-		return Mathf.FloorToInt((float)scrapForUpkeep / CachedDailyUpkeep * 86400f);
-	}
-
-	private int GetScrapForUpkeep()
-	{
-		if ((Object)(object)apartmentUpkeepTerminal == (Object)null || apartmentUpkeepTerminal.IsDestroyed)
-		{
-			Debug.LogError((object)$"Apartment {this} is missing it's upkeep terminal");
-			return 0;
-		}
-		return apartmentUpkeepTerminal.inventory.GetAmount(ItemManager.Items.Scrap.itemid);
-	}
-
-	public float GetDailyUpkeepCost()
-	{
-		//IL_00df: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ed: Unknown result type (might be due to invalid IL or missing references)
-		//IL_013e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0143: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0147: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0135: Unknown result type (might be due to invalid IL or missing references)
-		//IL_014c: Unknown result type (might be due to invalid IL or missing references)
-		float num = 0f;
-		foreach (BaseEntity item in Furniture)
-		{
-			if (!(item is StorageContainer { IsDestroyed: false } storageContainer))
-			{
-				continue;
-			}
-			foreach (Item item2 in storageContainer.inventory.itemList)
-			{
-				if (item2.info.ApartmentTaxPerStack > 0f)
-				{
-					num += item2.info.ApartmentTaxPerStack * ((float)item2.amount / (float)item2.MaxStackable());
-				}
-			}
-		}
-		ApartmentBuilding apartmentBuilding = Building.Get(serverside: true);
-		Vector3 val;
-		if (!BaseNetworkable.UseParallelSaves)
-		{
-			val = ((Component)apartmentBuilding).transform.position;
-		}
-		else
-		{
-			TransformHandle transformHandle = apartmentBuilding.TransformHandle;
-			val = Unsafe.GetPosMT(ref transformHandle);
-		}
-		Vector3 val2 = val;
-		foreach (ulong owner in owners)
-		{
-			BasePlayer basePlayer = BasePlayer.FindByID(owner);
-			if ((Object)(object)basePlayer == (Object)null || basePlayer.IsDestroyed)
-			{
-				continue;
-			}
-			Vector3 val3;
-			if (!BaseNetworkable.UseParallelSaves)
-			{
-				val3 = ((Component)basePlayer).transform.position;
-			}
-			else
-			{
-				TransformHandle transformHandle = basePlayer.TransformHandle;
-				val3 = Unsafe.GetPosMT(ref transformHandle);
-			}
-			if (Vector3.Distance(val3, val2) > 200f)
-			{
-				continue;
-			}
-			List<Item> list = Pool.Get<List<Item>>();
-			basePlayer.inventory.GetAllItems(list);
-			foreach (Item item3 in list)
-			{
-				if (item3.info.ApartmentTaxPerStack > 0f)
-				{
-					num += item3.info.ApartmentTaxPerStack * ((float)item3.amount / (float)item3.MaxStackable());
-				}
-			}
-			Pool.Free<Item>(ref list, false);
-		}
-		return Mathf.Max((float)MinimumRent, num * ApartmentCommands.rentscaling);
-	}
-
-	public float GetEstimatedValue()
-	{
-		PooledList<ItemContainer> val = Pool.Get<PooledList<ItemContainer>>();
-		try
-		{
-			GetContentContainers((List<ItemContainer>)(object)val);
-			float num = 0f;
-			foreach (ItemContainer item in (List<ItemContainer>)(object)val)
-			{
-				num += SumStorageValue(item);
-			}
-			return num;
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-
-	public void GetContentContainers(List<ItemContainer> containers)
-	{
-		foreach (BaseEntity item in Furniture)
-		{
-			if (item is StorageContainer { IsDestroyed: false, inventory: not null } storageContainer)
-			{
-				containers.Add(storageContainer.inventory);
-			}
-		}
-		if ((Object)(object)apartmentUpkeepTerminal != (Object)null && !apartmentUpkeepTerminal.IsDestroyed && apartmentUpkeepTerminal.inventory != null)
-		{
-			containers.Add(apartmentUpkeepTerminal.inventory);
-		}
-		foreach (ulong owner in owners)
-		{
-			BasePlayer basePlayer = BasePlayer.FindSleeping(owner);
-			if (!((Object)(object)basePlayer == (Object)null) && !basePlayer.IsDestroyed && basePlayer.inventory != null && IsInsideRoom(basePlayer))
-			{
-				containers.Add(basePlayer.inventory.containerMain);
-				containers.Add(basePlayer.inventory.containerBelt);
-				containers.Add(basePlayer.inventory.containerWear);
-			}
-		}
-	}
-
-	public static float SumStorageValue(ItemContainer inventory)
-	{
-		if (inventory == null)
-		{
-			return 0f;
-		}
-		float num = 0f;
-		foreach (Item item in inventory.itemList)
-		{
-			num += GetApartmentTaxValue(item);
-		}
-		return num;
-	}
-
-	private static float GetApartmentTaxValue(Item item)
-	{
-		if (item.info.ApartmentTaxPerStack > 0f)
-		{
-			return item.info.ApartmentTaxPerStack * ((float)item.amount / (float)item.MaxStackable());
-		}
-		return 0f;
-	}
-
-	private void OnFurnitureInventoryAddedRemoved(Item item, bool added, BasePlayer sourcePlayer)
-	{
-		AddDelayedUpdate();
-	}
-
-	private void OnFurnitureInventoryDirty()
-	{
-		AddDelayedUpdate();
-	}
-
-	private void ResetRentState()
-	{
-		lastRentPaymentTime = Time.time;
-		outstandingRent = 0f;
-		timeRentOverdue = 0f;
-	}
-
-	private void RunUpkeepPayment()
-	{
-		if (IsCurrentlyRented())
-		{
-			float dailyUpkeepCost = GetDailyUpkeepCost();
-			float time = Time.time;
-			float num = time - lastRentPaymentTime;
-			float num2 = dailyUpkeepCost * (num / 86400f);
-			outstandingRent += num2;
-			int iAmount = Mathf.CeilToInt(outstandingRent);
-			int num3 = apartmentUpkeepTerminal.inventory.Take(null, ItemManager.Items.Scrap.itemid, iAmount);
-			outstandingRent -= num3;
-			if (outstandingRent > 0f)
-			{
-				timeRentOverdue += num;
-			}
-			else
-			{
-				timeRentOverdue = 0f;
-			}
-			lastRentPaymentTime = time;
-			if (timeRentOverdue > ApartmentCommands.apartmentevictiondelay)
-			{
-				Analytics.Azure.OnApartmentEvicted(this);
-				Building.Get(serverside: true).Checkout(this);
-			}
-			SendNetworkUpdate();
-		}
-	}
-
-	public bool IsCurrentlyRented()
-	{
-		return HasFlag(Flag_IsRented);
-	}
-
-	private void SetStaticFurnitureVisible(bool state)
-	{
-		if (FurnitureObjects == null)
-		{
-			return;
-		}
-		GameObject[] furnitureObjects = FurnitureObjects;
-		foreach (GameObject val in furnitureObjects)
-		{
-			if ((Object)(object)val != (Object)null && val.activeSelf != state)
-			{
-				val.SetActive(state);
-			}
-		}
-	}
-
-	public bool IsAuthed(ulong user, ApartmentAuth auth = ApartmentAuth.Default)
-	{
-		if (owners == null)
-		{
-			return false;
-		}
-		if (owners.Contains(user))
-		{
-			return true;
-		}
-		if (base.isServer && ApartmentCommands.adminapartmentbypass && BasePlayer.TryFindByID(user, out var basePlayer) && basePlayer.IsAdmin)
-		{
-			return true;
-		}
-		if (auth == ApartmentAuth.EnterApartment && base.isServer)
-		{
-			RelationshipManager.PlayerTeam playerTeam = RelationshipManager.ServerInstance.FindPlayersTeam(user);
-			if (playerTeam != null)
-			{
-				foreach (ulong owner in Owners)
-				{
-					if (playerTeam.members.Contains(owner))
-					{
-						return true;
-					}
-				}
-			}
-		}
-		return false;
-	}
-
-	public bool IsBreakInActive()
-	{
-		return HasFlag(Flag_BreakIn);
-	}
-
-	public bool IsInsideRoom(BasePlayer player)
-	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-		OBB val = WorldSpaceBounds();
-		return ((OBB)(ref val)).Contains(((Component)player).transform.position);
-	}
-
-	private ApartmentDoor FindChildDoor()
-	{
-		foreach (BaseEntity child in children)
-		{
-			if (child is ApartmentDoor result)
-			{
-				return result;
-			}
-		}
-		return null;
-	}
-
-	public override void AdminKill()
-	{
-	}
-
-	public void StartBreakIn()
-	{
-		if (!IsBreakInActive())
-		{
-			using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
-			{
-				flagsUpdateScope.Set(Flag_BreakIn, b: true);
-			}
-			((FacepunchBehaviour)this).CancelInvoke((Action)CancelBreakIn);
-			((FacepunchBehaviour)this).Invoke((Action)CancelBreakIn, ApartmentCommands.intruderauthseconds);
-		}
-	}
-
-	public void CancelBreakIn()
-	{
-		//IL_00d7: Unknown result type (might be due to invalid IL or missing references)
-		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-		flagsUpdateScope.Set(Flag_BreakIn, b: false);
-		if ((Object)(object)safeZoneOverrideTrigger == (Object)null)
-		{
-			safeZoneOverrideTrigger = ((Component)this).GetComponentInChildren<TriggerSafeZoneOverride>();
-		}
-		if (!((Object)(object)safeZoneOverrideTrigger != (Object)null) || safeZoneOverrideTrigger.entityContents == null || !((Object)(object)invisibleBarrierEjectLocation != (Object)null))
-		{
-			return;
-		}
-		PooledList<BasePlayer> val = Pool.Get<PooledList<BasePlayer>>();
-		try
-		{
-			foreach (BaseEntity entityContent in safeZoneOverrideTrigger.entityContents)
-			{
-				if (entityContent is BasePlayer basePlayer && !CanBypassInvisibleBarrier(basePlayer))
-				{
-					((List<BasePlayer>)(object)val).Add(basePlayer);
-				}
-			}
-			foreach (BasePlayer item in (List<BasePlayer>)(object)val)
-			{
-				item.EnsureDismounted();
-				item.EndLooting();
-				item.Teleport(invisibleBarrierEjectLocation.position);
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-
-	private void SetEntityFurniture(bool state)
-	{
-		//IL_00a6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ab: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
-		SetStaticFurnitureVisible(state);
-		foreach (BaseEntity item in Furniture)
-		{
-			if ((Object)(object)item != (Object)null && !item.IsDestroyed)
-			{
-				item.Kill();
-			}
-		}
-		Furniture.Clear();
-		if ((Object)(object)UpkeepTerminal != (Object)null)
-		{
-			UpkeepTerminal.Kill();
-		}
-		if (!state)
-		{
-			return;
-		}
-		foreach (FurnitureSpawn furnitureSpawn in furnitureSpawns)
-		{
-			BaseEntity baseEntity = GameManager.server.CreateEntity(furnitureSpawn.Prefab, ((Component)this).transform.TransformPoint(furnitureSpawn.LocalPosition), ((Component)this).transform.rotation * furnitureSpawn.LocalRotation);
-			if ((Object)(object)baseEntity != (Object)null)
-			{
-				baseEntity.Spawn();
-				if (baseEntity is ApartmentUpkeepTerminal apartmentUpkeepTerminal)
-				{
-					this.apartmentUpkeepTerminal = apartmentUpkeepTerminal;
-					this.apartmentUpkeepTerminal.Apartment = this;
-				}
-				else
-				{
-					Furniture.Add(baseEntity);
-				}
-				if (baseEntity is Telephone telephone)
-				{
-					telephone.Controller.UpdatePhoneName("Apartment " + RoomNumber);
-					telephone.SetFlagLocal(Flags.Reserved11, b: true);
-					foreach (PhoneController allTelephone in TelephoneManager.AllTelephones)
-					{
-						if (allTelephone.GetBaseEntity() is Telephone telephone2 && telephone2.HasFlag(Flags.Reserved11) && (Object)(object)telephone2 != (Object)(object)telephone)
-						{
-							telephone2.Controller.AddSavedNumber(telephone.Controller.PhoneNumber, telephone.Controller.PhoneName);
-						}
-					}
-				}
-				PostFurnitureSpawnedOrLoaded(baseEntity);
-				AddApartmentLockToEntity(baseEntity);
-			}
-			else
-			{
-				Debug.LogError((object)$"Apartment {this} failed to spawn furniture with prefab '{furnitureSpawn.Prefab}'");
-			}
-		}
-	}
-
-	private void AddInitialScrapToUpkeepTerminal()
-	{
-		if ((Object)(object)UpkeepTerminal != (Object)null)
-		{
-			ItemManager.Create(ItemManager.Items.Scrap, Mathf.Max(Mathf.CeilToInt((float)MinimumRent / 24f * ApartmentCommands.apartmentfreerenthours), 1), 0uL, isServerSide: true, 0uL).MoveToContainer(UpkeepTerminal.inventory);
-		}
-	}
-
-	private void RelinkFrontDoor()
-	{
-		ApartmentDoor apartmentDoor = FindChildDoor();
-		if ((Object)(object)apartmentDoor != (Object)null)
-		{
-			FrontDoor = apartmentDoor;
-		}
-	}
-
-	private void SetupFrontDoor(bool loadingSave)
-	{
-		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
-		RelinkFrontDoor();
-		if ((Object)(object)FrontDoor != (Object)null)
-		{
-			FrontDoor.SetFlagLocal(Flags.Open, b: false);
-			FrontDoor.RoomNumber = RoomNumber;
-			FrontDoor.ApartmentId = net.ID;
-			if (!loadingSave)
-			{
-				AddApartmentLockToEntity(FrontDoor);
-			}
-		}
-	}
-
-	private void AddApartmentLockToEntity(BaseEntity entity)
-	{
-		//IL_0039: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0048: Unknown result type (might be due to invalid IL or missing references)
-		if (!(entity is Door) || !((Object)(object)FrontDoor != (Object)(object)entity))
-		{
-			ApartmentLock apartmentLock = entity.GetSlot(Slot.Lock) as ApartmentLock;
-			if ((Object)(object)apartmentLock == (Object)null)
-			{
-				apartmentLock = GameManager.server.CreateEntity("assets/prefabs/apartment/apartment_lock.prefab") as ApartmentLock;
-				apartmentLock.SetParent(entity, entity.GetSlotAnchorName(Slot.Lock));
-				apartmentLock.Spawn();
-				apartmentLock.SetFlagLocal(Flags.Locked, b: true);
-				apartmentLock.Room = this;
-				entity.SetSlot(Slot.Lock, apartmentLock);
-			}
-		}
-	}
-
-	public void Checkout()
-	{
-		ClearRoom();
-		CancelDelayedUpdate();
-		SetEntityFurniture(state: false);
-		SetRented(rented: false);
-		if ((Object)(object)FrontDoor != (Object)null)
-		{
-			FrontDoor.SetOpen(open: false);
-		}
-		RemoveAllPlayers();
-		SendNetworkUpdate();
-	}
-
-	private void RemoveAllPlayers()
-	{
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		if ((Object)(object)invisibleBarrierEjectLocation == (Object)null)
-		{
-			Debug.LogError((object)$"Unable to eject players from apartment {this} because no invisible barrier eject location was provided!");
-			return;
-		}
-		foreach (BasePlayer item in ((IEnumerable<BasePlayer>)BasePlayer.activePlayerList).Concat((IEnumerable<BasePlayer>)BasePlayer.sleepingPlayerList))
-		{
-			if (IsInsideRoom(item))
-			{
-				item.Teleport(invisibleBarrierEjectLocation.position);
-			}
-		}
-	}
-
-	private void ClearRoom()
-	{
-		owners.Clear();
-	}
-
-	public void AddUser(ulong user)
-	{
-		owners.Add(user);
-	}
-
-	public void RemoveUser(ulong user)
-	{
-		owners.Remove(user);
-	}
-
-	public void StartRentingRoom(BasePlayer player)
-	{
-		if (!IsCurrentlyRented())
-		{
-			AddUser(player.userID);
-			ResetRentState();
-			SetEntityFurniture(state: true);
-			UpdateBedAssignments();
-			AddInitialScrapToUpkeepTerminal();
-			SetRented(rented: true);
-			SendNetworkUpdate();
-		}
-	}
-
-	private void SetRented(bool rented)
-	{
-		if (IsCurrentlyRented() != rented)
-		{
-			SetFlagLocal(Flag_IsRented, rented);
-			ApartmentBuilding apartmentBuilding = Building.Get(serverside: true);
-			if ((Object)(object)apartmentBuilding != (Object)null)
-			{
-				apartmentBuilding.OnRoomRentedChanged(this);
-			}
-		}
-	}
-
-	public bool TryTeleportPlayer(BasePlayer player)
-	{
-		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
-		if ((Object)(object)TeleportAnchor == (Object)null)
-		{
-			Debug.LogError((object)$"Unable to safely teleport players into their room {this} because no teleport anchor was provided!");
-			return false;
-		}
-		player.Teleport(((Component)TeleportAnchor).transform.position);
-		if (player.IsSleeping())
-		{
-			player.SetServerFall(wantsOn: true);
-		}
-		return true;
-	}
-
-	private void MakeEntityStatic(BaseEntity entity)
-	{
-		//IL_006b: Unknown result type (might be due to invalid IL or missing references)
-		DestroyOnGroundMissing[] componentsInChildren = ((Component)entity).GetComponentsInChildren<DestroyOnGroundMissing>();
-		for (int i = 0; i < componentsInChildren.Length; i++)
-		{
-			Object.Destroy((Object)(object)componentsInChildren[i]);
-		}
-		GroundWatch[] componentsInChildren2 = ((Component)entity).GetComponentsInChildren<GroundWatch>();
-		for (int i = 0; i < componentsInChildren2.Length; i++)
-		{
-			Object.Destroy((Object)(object)componentsInChildren2[i]);
-		}
-		if (entity is BaseCombatEntity baseCombatEntity)
-		{
-			baseCombatEntity.baseProtection = ProtectionProperties.immortalProtection;
-			baseCombatEntity.markAttackerHostile = false;
-			baseCombatEntity.ShowHealthInfo = false;
-			baseCombatEntity.pickup.enabled = false;
-		}
-		entity.networkRange = (EntityNetworkRange)0;
-	}
-
-	public override void ServerInit()
-	{
-		base.ServerInit();
-		((FacepunchBehaviour)this).InvokeRandomized((Action)RunUpkeepPayment, Random.Range(0f, 1f) * UpkeepTick, UpkeepTick, UpkeepTick * 0.05f);
-	}
-
-	private void UpdateBedAssignments()
-	{
-		ulong user = ((Owners.Count == 0) ? 0 : Owners.First());
-		foreach (BaseEntity item in Furniture)
-		{
-			if (item is SleepingBag sleepingBag)
-			{
-				sleepingBag.AssignToUser(user);
-			}
-		}
-	}
-
-	public int GetTotalStorageCapacity()
-	{
-		if (cachedStorageCapacity >= 0)
-		{
-			return cachedStorageCapacity;
-		}
-		int num = 0;
-		StorageContainer storageContainer = default(StorageContainer);
-		foreach (FurnitureSpawn furnitureSpawn in furnitureSpawns)
-		{
-			GameObject val = GameManager.server.FindPrefab(furnitureSpawn.Prefab);
-			if ((Object)(object)val != (Object)null && val.TryGetComponent<StorageContainer>(ref storageContainer) && !(storageContainer is ApartmentUpkeepTerminal))
-			{
-				num += storageContainer.inventorySlots;
-			}
-		}
-		cachedStorageCapacity = num;
-		return num;
-	}
-
-	public override void PreProcess(IPrefabProcessor preProcess, GameObject rootObj, string name, bool serverside, bool clientside, bool bundling)
-	{
-		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ae: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bf: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
-		base.PreProcess(preProcess, rootObj, name, serverside, clientside, bundling);
-		if (!serverside)
-		{
-			return;
-		}
-		Furniture.Clear();
-		if (FurnitureObjects == null)
-		{
-			return;
-		}
-		GameObject[] furnitureObjects = FurnitureObjects;
-		foreach (GameObject val in furnitureObjects)
-		{
-			if ((Object)(object)val == (Object)null)
-			{
-				continue;
-			}
-			BaseEntity[] componentsInChildren = val.GetComponentsInChildren<BaseEntity>(true);
-			foreach (BaseEntity baseEntity in componentsInChildren)
-			{
-				if (!((Object)(object)baseEntity == (Object)(object)this))
-				{
-					furnitureSpawns.Add(new FurnitureSpawn
-					{
-						Prefab = baseEntity.PrefabName,
-						LocalPosition = rootObj.transform.InverseTransformPoint(((Component)baseEntity).transform.position),
-						LocalRotation = Quaternion.Inverse(rootObj.transform.rotation) * ((Component)baseEntity).transform.rotation,
-						LocalScale = ((Component)baseEntity).transform.localScale
-					});
-					preProcess.DeleteGameObject(((Component)baseEntity).gameObject);
-				}
-			}
-			val.SetActive(false);
-		}
-	}
-
-	public static bool ArePlayersInsideSameHostileRoom(BasePlayer attacker, BasePlayer victim)
-	{
-		if ((Object)(object)attacker == (Object)null || (Object)(object)victim == (Object)null)
-		{
-			return false;
-		}
-		if ((Object)(object)attacker == (Object)(object)victim)
-		{
-			return true;
-		}
-		TriggerSafeZoneOverride triggerSafeZoneOverride = attacker.FindActiveCombatTrigger();
-		TriggerSafeZoneOverride triggerSafeZoneOverride2 = victim.FindActiveCombatTrigger();
-		if ((Object)(object)triggerSafeZoneOverride != (Object)null && (Object)(object)triggerSafeZoneOverride2 != (Object)null && (Object)(object)triggerSafeZoneOverride == (Object)(object)triggerSafeZoneOverride2 && attacker.InVerifiedSafeCombatZone() && victim.InVerifiedSafeCombatZone())
-		{
-			if ((Object)(object)triggerSafeZoneOverride.Apartment != (Object)null && ApartmentCommands.apartmentinvisibleblocker && !triggerSafeZoneOverride.Apartment.IsBreakInActive() && !triggerSafeZoneOverride.Apartment.CanBypassInvisibleBarrier(attacker))
-			{
-				return false;
-			}
-			return true;
-		}
-		return false;
-	}
-
-	public void OnPlayerEnterCombatZone(BasePlayer player)
-	{
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		if (ApartmentCommands.apartmentinvisibleblocker && !CanBypassInvisibleBarrier(player) && IsCurrentlyRented() && !IsBreakInActive() && (!ApartmentCommands.adminapartmentnoclip || !player.IsAdmin || !player.IsFlying))
-		{
-			if ((Object)(object)invisibleBarrierEjectLocation != (Object)null)
-			{
-				player.Teleport(invisibleBarrierEjectLocation.position);
-			}
-			else
-			{
-				Debug.LogError((object)"Invisible barrier eject location is not set.");
-			}
-		}
-	}
-
-	public bool CanBypassInvisibleBarrier(BasePlayer player)
-	{
-		return IsAuthed(player.userID, ApartmentAuth.EnterApartment);
-	}
-
-	public bool CanBypassInvisibleBarrier(ulong player)
-	{
-		return IsAuthed(player, ApartmentAuth.EnterApartment);
-	}
-
-	public override void OnFlagsChanged(Flags old, Flags next)
-	{
-		base.OnFlagsChanged(old, next);
-	}
-
-	protected override bool WriteSyncVar(byte id, NetWrite writer)
-	{
-		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
-		if (id == 0)
-		{
-			if (Global.developer > 2)
-			{
-				NetworkableId iD = net.ID;
-				Debug.Log((object)("SyncVar Writing: Building for " + ((object)(NetworkableId)(ref iD)/*cast due to .constrained prefix*/).ToString()));
-			}
-			SyncVarNetWrite(writer, __sync_Building);
-			return true;
-		}
-		return base.WriteSyncVar(id, writer);
-	}
-
-	protected override bool OnSyncVar(byte id, NetRead reader, bool fromAutoSave = false)
-	{
-		if (id == 0)
-		{
-			try
-			{
-				_ = __sync_Building;
-				EntityRef<ApartmentBuilding> _sync_Building = reader.EntityRef<ApartmentBuilding>();
-				__sync_Building = _sync_Building;
-			}
-			catch (Exception ex)
-			{
-				Debug.LogException(ex);
-			}
-			return true;
-		}
-		return base.OnSyncVar(id, reader, fromAutoSave);
-	}
-
-	private byte __GetWeaverID(string propertyName)
-	{
-		if (propertyName == "Building")
-		{
-			return 0;
-		}
-		return byte.MaxValue;
-	}
-
-	protected override void WriteAutoSaveSyncVars(NetWrite writer)
-	{
-		base.WriteAutoSaveSyncVars(writer);
-		WriteSyncVar(0, writer);
-	}
-
-	protected override void ReadAutoSaveSyncVars(NetRead reader)
-	{
-		base.ReadAutoSaveSyncVars(reader);
-		OnSyncVar(0, reader, fromAutoSave: true);
-	}
-
-	protected override bool AutoSaveSyncVars(SaveInfo save)
-	{
-		NetWrite val = ((BaseNetwork)Net.sv).StartWrite();
-		WriteAutoSaveSyncVars(val);
-		ValueTuple<byte[], int> buffer = val.GetBuffer();
-		byte[] item = buffer.Item1;
-		int item2 = buffer.Item2;
-		byte[] array = _autosaveBuffer;
-		if (array == null || array.Length < item2)
-		{
-			byte[] array2 = BaseEntity._autosaveBufferPool.Rent(item2);
-			while (array == null || array.Length < item2)
-			{
-				byte[] array3 = Interlocked.CompareExchange(ref _autosaveBuffer, array2, array);
-				if (array3 == array)
-				{
-					if (array3 != null)
-					{
-						BaseEntity._autosaveBufferPool.Return(array3);
-					}
-					array = array2;
-					break;
-				}
-				array = array3;
-			}
-			if (array != array2)
-			{
-				BaseEntity._autosaveBufferPool.Return(array2);
-			}
-		}
-		Buffer.BlockCopy(item, 0, array, 0, item2);
-		save.msg.baseEntity.syncVars = array;
-		Pool.Free<NetWrite>(ref val);
-		return true;
-	}
-
-	protected override bool AutoLoadSyncVars(LoadInfo load)
-	{
-		if (load.msg.baseEntity != null && load.msg.baseEntity.syncVars != null)
-		{
-			NetRead val = Pool.Get<NetRead>();
-			val.Init(load.msg.baseEntity.syncVars.AsSpan());
-			ReadAutoSaveSyncVars(val);
-			Pool.Free<NetRead>(ref val);
-		}
-		return true;
-	}
-
-	protected override void ResetSyncVars()
-	{
-		base.ResetSyncVars();
-		__sync_Building = default(EntityRef<ApartmentBuilding>);
-	}
-
-	protected override bool ShouldInvalidateCache(byte id)
-	{
-		if (id == 0)
-		{
-			return true;
-		}
-		return base.ShouldInvalidateCache(id);
-	}
-}
-
-
-using System;
-using UnityEngine;
-
-[Serializable]
-private class FurnitureSpawn
-{
-	public string Prefab;
-
-	public Vector3 LocalPosition;
-
-	public Quaternion LocalRotation;
-
-	public Vector3 LocalScale;
-}
-
-
-public enum ApartmentAuth
-{
-	Default,
-	Loot,
-	EnterApartment
-}
-
-
-public enum ApartmentSize
-{
-	None,
-	Small,
-	Medium,
-	Large,
-	Any,
-	Last
-}
-
-
-using Facepunch;
-using ProtoBuf;
-using UnityEngine;
-
-public class ApartmentUpkeepTerminal : StorageContainer
-{
-	public GameObject assignDialog;
-
-	public ApartmentRoom Apartment { get; set; }
-
-	public override void Save(SaveInfo info)
-	{
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
-		base.Save(info);
-		if (!info.forDisk)
-		{
-			info.msg.apartmentUpkeep = Pool.Get<ApartmentUpkeepTerminal>();
-			info.msg.apartmentUpkeep.apartmentId = (NetworkableId)(((Object)(object)Apartment != (Object)null) ? Apartment.net.ID : default(NetworkableId));
-		}
-	}
-
-	public override void OnItemAddedOrRemoved(Item item, bool added, BasePlayer sourcePlayer)
-	{
-		base.OnItemAddedOrRemoved(item, added, sourcePlayer);
-		if (base.inventory != null && (Object)(object)Apartment != (Object)null)
-		{
-			base.inventory.maxStackSize = Mathf.RoundToInt(Apartment.GetDailyUpkeepCost() * 3f);
-		}
-		if ((Object)(object)Apartment != (Object)null)
-		{
-			Apartment.SendNetworkUpdate();
-		}
-	}
-
-	public override void Load(LoadInfo info)
-	{
-		base.Load(info);
-	}
-}
-
-
-using TMPro;
-using UnityEngine;
-
-public class GenericDigitalSign : MonoBehaviour
-{
-	public TextMeshPro Text;
-}
-
-
-using Rust.UI;
-using UnityEngine;
-
-public class RentableShopOpenStoreDialog : UIDialog
-{
-	[SerializeField]
-	private RustText TotalCost;
-
-	[SerializeField]
-	private RustButton RentButton;
-
-	[SerializeField]
-	private RustText NotOwnedParagraphText;
-
-	[SerializeField]
-	private RustText OwnedParagraphText;
-
-	[SerializeField]
-	private RustText YouReceiveText;
-
-	[SerializeField]
-	private GameObject AvailableBox;
-
-	[SerializeField]
-	private GameObject UnavailableBox;
-
-	[SerializeField]
-	private RustText TakeOverCooldownText;
-
-	[SerializeField]
-	private GameObject TakeOverCooldownComplete;
-}
-
-
-using System;
-using UnityEngine;
-
-public class AudioVisualisationEntityLight : AudioVisualisationEntity
-{
-	[Serializable]
-	public struct LightColourSet
-	{
-		[ColorUsage(true, true)]
-		public Color LightColor;
-
-		[ColorUsage(true, true)]
-		public Color SecondaryLightColour;
-
-		[ColorUsage(true, true)]
-		public Color EmissionColour;
-	}
-
-	public Light TargetLight;
-
-	public Light SecondaryLight;
-
-	public MeshRenderer[] TargetRenderer;
-
-	public LightColourSet RedColour;
-
-	public LightColourSet GreenColour;
-
-	public LightColourSet BlueColour;
-
-	public LightColourSet YellowColour;
-
-	public LightColourSet PinkColour;
-
-	public float lightMinIntensity = 0.05f;
-
-	public float lightMaxIntensity = 1f;
-}
-
-
-using System;
-using UnityEngine;
-
-[Serializable]
-public struct LightColourSet
-{
-	[ColorUsage(true, true)]
-	public Color LightColor;
-
-	[ColorUsage(true, true)]
-	public Color SecondaryLightColour;
-
-	[ColorUsage(true, true)]
-	public Color EmissionColour;
-}
-
-
-using UnityEngine;
-
-public class AudioVisualisationParticleEmitter : MonoBehaviour, IClientComponent
-{
-	public ParticleSystem[] TargetParticles;
-
-	public BoomBox TargetBoomBox;
-
-	public bool DebugMode;
-
-	public float MinimumTimeBetweenEmissions = 0.05f;
-
-	public float VolumeCutoffLerpRate = 0.4f;
-}
-
-
-using System;
-using System.Collections.Generic;
-using System.IO;
-using ConVar;
-using Facepunch;
-using Newtonsoft.Json.Linq;
-using Oxide.Core;
-using ProtoBuf;
-using UnityEngine;
-
-public class BoomBox : EntityComponent<BaseEntity>, INotifyLOD
-{
-	public static Dictionary<string, string> ValidStations;
-
-	public static Dictionary<string, string> ServerValidStations;
-
-	[ReplicatedVar(Saved = true, Help = "A list of radio stations that are valid on this server. Format: NAME,URL,NAME,URL,etc", ShowInAdminUI = true)]
-	public static string ServerUrlList = string.Empty;
-
-	public static string lastParsedServerList;
-
-	public ShoutcastStreamer ShoutcastStreamer;
-
-	public GameObjectRef RadioIpDialog;
-
-	public ulong AssignedRadioBy;
-
-	public AudioSource SoundSource;
-
-	public float ConditionLossRate = 0.25f;
-
-	public ItemDefinition[] ValidCassettes;
-
-	public SoundDefinition PlaySfx;
-
-	public SoundDefinition StopSfx;
-
-	public const BaseEntity.Flags HasCassette = BaseEntity.Flags.Reserved1;
-
-	[ServerVar(Saved = true, Help = "How many hops a speaker or boombox will traverse to find a connection")]
-	public static int BacktrackLength = 30;
-
-	public Action<float> HurtCallback;
-
-	public string CurrentRadioIp { get; set; } = "rustradio.facepunch.com";
-
-	public BaseEntity BaseEntity => base.baseEntity;
-
-	private bool isClient
-	{
-		get
-		{
-			if ((Object)(object)base.baseEntity != (Object)null)
-			{
-				return base.baseEntity.isClient;
-			}
-			return false;
-		}
-	}
-
-	[ServerVar(Help = "(Generated) Clears all radio station data set by the given Steam64 ID from all deployed and held boomboxes on the server")]
-	public static void ClearRadioByUser(Arg arg)
-	{
-		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		ulong uInt = arg.GetUInt64(0, 0uL);
-		int num = 0;
-		Enumerator<BaseNetworkable> enumerator = BaseNetworkable.serverEntities.GetEnumerator();
-		try
-		{
-			while (enumerator.MoveNext())
-			{
-				BaseNetworkable current = enumerator.Current;
-				if (current is DeployableBoomBox deployableBoomBox)
-				{
-					if (deployableBoomBox.ClearRadioByUserId(uInt))
-					{
-						num++;
-					}
-				}
-				else if (current is HeldBoomBox heldBoomBox && heldBoomBox.ClearRadioByUserId(uInt))
-				{
-					num++;
-				}
-			}
-		}
-		finally
-		{
-			((IDisposable)enumerator/*cast due to .constrained prefix*/).Dispose();
-		}
-		arg.ReplyWith($"Stopped and cleared saved URL of {num} boom boxes");
-	}
-
-	public static void LoadStations()
-	{
-		if (ValidStations == null)
-		{
-			ValidStations = GetStationData() ?? new Dictionary<string, string>();
-			ParseServerUrlList();
-		}
-	}
-
-	public static Dictionary<string, string> GetStationData()
-	{
-		JObject obj = Application.Manifest?.Metadata;
-		JToken obj2 = ((obj != null) ? obj["RadioStations"] : null);
-		JArray val = (JArray)(object)((obj2 is JArray) ? obj2 : null);
-		if (val != null && ((JContainer)val).Count > 0)
-		{
-			string[] array = new string[2];
-			Dictionary<string, string> dictionary = new Dictionary<string, string>();
-			{
-				foreach (string item in ((JContainer)val).Values<string>())
-				{
-					array = item.Split(',');
-					if (!dictionary.ContainsKey(array[0]) && !array[1].Contains("facepunch"))
-					{
-						dictionary.Add(array[0], array[1]);
-					}
-				}
-				return dictionary;
-			}
-		}
-		return null;
-	}
-
-	public static bool IsStationValid(string url)
-	{
-		ParseServerUrlList();
-		object obj = Interface.CallHook("OnBoomboxStationValidate", (object)url);
-		if (obj is bool)
-		{
-			return (bool)obj;
-		}
-		ShoutcastStreamer.CheckBuiltInRadios();
-		if (ValidStations == null || !ValidStations.ContainsValue(url))
-		{
-			if (ServerValidStations == null || !ServerValidStations.ContainsValue(url))
-			{
-				if (ShoutcastStreamer.ParsedLocalRadioList != null)
-				{
-					return ShoutcastStreamer.ParsedLocalRadioList.ContainsValue(url);
-				}
-				return false;
-			}
-			return true;
-		}
-		return true;
-	}
-
-	public static void ParseServerUrlList()
-	{
-		if (ServerValidStations == null)
-		{
-			ServerValidStations = new Dictionary<string, string>();
-		}
-		if (lastParsedServerList == ServerUrlList)
-		{
-			return;
-		}
-		ServerValidStations.Clear();
-		if (!string.IsNullOrEmpty(ServerUrlList))
-		{
-			string[] array = ServerUrlList.Split(',');
-			if (array.Length % 2 != 0)
-			{
-				Debug.Log((object)"Invalid number of stations in BoomBox.ServerUrlList, ensure you always have a name and a url");
-				return;
-			}
-			for (int i = 0; i < array.Length; i += 2)
-			{
-				if (ServerValidStations.ContainsKey(array[i]))
-				{
-					Debug.Log((object)("Duplicate station name detected in BoomBox.ServerUrlList, all station names must be unique: " + array[i]));
-				}
-				else
-				{
-					ServerValidStations.Add(array[i], array[i + 1]);
-				}
-			}
-		}
-		lastParsedServerList = ServerUrlList;
-	}
-
-	public void Server_UpdateRadioIP(BaseEntity.RPCMessage msg)
-	{
-		string text = msg.read.String(256, false);
-		if (Interface.CallHook("OnBoomboxStationUpdate", (object)this, (object)text, (object)msg.player) == null && IsStationValid(text))
-		{
-			if ((Object)(object)msg.player != (Object)null)
-			{
-				ulong assignedRadioBy = msg.player.userID.Get();
-				AssignedRadioBy = assignedRadioBy;
-			}
-			CurrentRadioIp = text;
-			base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("OnRadioIPChanged"), CurrentRadioIp);
-			Interface.CallHook("OnBoomboxStationUpdated", (object)this, (object)text, (object)msg.player);
-			if (IsOn())
-			{
-				ServerTogglePlay(play: false);
-			}
-		}
-	}
-
-	public void Save(BaseNetworkable.SaveInfo info)
-	{
-		if (info.msg.boomBox == null)
-		{
-			info.msg.boomBox = Pool.Get<BoomBox>();
-		}
-		info.msg.boomBox.radioIp = CurrentRadioIp;
-		info.msg.boomBox.assignedRadioBy = AssignedRadioBy;
-	}
-
-	public bool ClearRadioByUserId(ulong id)
-	{
-		if (AssignedRadioBy == id)
-		{
-			CurrentRadioIp = string.Empty;
-			AssignedRadioBy = 0uL;
-			if (HasFlag(BaseEntity.Flags.On))
-			{
-				ServerTogglePlay(play: false);
-			}
-			return true;
-		}
-		return false;
-	}
-
-	public void Load(BaseNetworkable.LoadInfo info)
-	{
-		if (info.msg.boomBox != null)
-		{
-			CurrentRadioIp = info.msg.boomBox.radioIp;
-			AssignedRadioBy = info.msg.boomBox.assignedRadioBy;
-		}
-	}
-
-	public void ServerTogglePlay(BaseEntity.RPCMessage msg, bool bypassPower = false)
-	{
-		//IL_008e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
-		if (!IsPowered() && !bypassPower)
-		{
-			return;
-		}
-		BasePlayer player = msg.player;
-		bool flag = ((Stream)(object)msg.read).ReadByte() == 1;
-		if (Interface.CallHook("OnBoomboxToggle", (object)this, (object)msg.player, (object)flag) == null)
-		{
-			if (flag && base.baseEntity is DeployableBoomBox deployableBoomBox && (Object)(object)player != (Object)null && player.IsConnected && !player.IsNpc && !player.IsBot && player.HasActiveMission())
-			{
-				BaseMission.MissionEventPayload missionEventPayload = default(BaseMission.MissionEventPayload);
-				missionEventPayload.NetworkIdentifier = deployableBoomBox.net.ID;
-				missionEventPayload.WorldPosition = ((Component)this).transform.position;
-				missionEventPayload.StringIdentifier = CurrentRadioIp;
-				missionEventPayload.InitiatorPlayer = player;
-				BaseMission.MissionEventPayload payload2 = missionEventPayload;
-				ProcessMissionEvent(player, payload2, deployableBoomBox.IsStatic ? 1f : 0f);
-			}
-			ServerTogglePlay(flag);
-		}
-		static void ProcessMissionEvent(BasePlayer initiator, BaseMission.MissionEventPayload payload, float amount)
-		{
-			if (initiator.TryGetActiveMissionInstance(out var instance))
-			{
-				uint missionID = instance.missionID;
-				initiator.ProcessMissionEvent(BaseMission.MissionEventType.PLAY_BOOMBOX, payload, amount);
-				RelationshipManager.PlayerTeam team = initiator.Team;
-				if (team != null)
-				{
-					foreach (ulong member in team.members)
-					{
-						BasePlayer basePlayer = BasePlayer.FindByID(member);
-						if (!((Object)(object)basePlayer == (Object)null) && !((Object)(object)basePlayer == (Object)(object)initiator) && basePlayer.TryGetActiveMissionInstance(out var instance2) && instance2.missionID == missionID)
-						{
-							basePlayer.ProcessMissionEvent(BaseMission.MissionEventType.PLAY_BOOMBOX, payload, amount);
-						}
-					}
-				}
-			}
-		}
-	}
-
-	public void DeductCondition()
-	{
-		HurtCallback?.Invoke(ConditionLossRate * ConVar.Decay.scale);
-	}
-
-	public void ServerTogglePlay(bool play)
-	{
-		if (!((Object)(object)base.baseEntity == (Object)null) && HasFlag(BaseEntity.Flags.On) != play)
-		{
-			SetFlag(BaseEntity.Flags.On, play);
-			if (base.baseEntity is IOEntity iOEntity)
-			{
-				iOEntity.MarkDirtyForceUpdateOutputs();
-			}
-			if (play && !((FacepunchBehaviour)this).IsInvoking((Action)DeductCondition) && ConditionLossRate > 0f)
-			{
-				((FacepunchBehaviour)this).InvokeRepeating((Action)DeductCondition, 1f, 1f);
-			}
-			else if (((FacepunchBehaviour)this).IsInvoking((Action)DeductCondition))
-			{
-				((FacepunchBehaviour)this).CancelInvoke((Action)DeductCondition);
-			}
-		}
-	}
-
-	public void OnCassetteInserted(Cassette c)
-	{
-		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
-		if (!((Object)(object)base.baseEntity == (Object)null))
-		{
-			base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("Client_OnCassetteInserted"), c.net.ID);
-			ServerTogglePlay(play: false);
-			SetFlag(BaseEntity.Flags.Reserved1, state: true);
-			base.baseEntity.SendNetworkUpdate();
-		}
-	}
-
-	public void OnCassetteRemoved(Cassette c)
-	{
-		if (!((Object)(object)base.baseEntity == (Object)null))
-		{
-			base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("Client_OnCassetteRemoved"));
-			ServerTogglePlay(play: false);
-			SetFlag(BaseEntity.Flags.Reserved1, state: false);
-		}
-	}
-
-	public void SetFlag(BaseEntity.Flags f, bool state)
-	{
-		if ((Object)(object)base.baseEntity != (Object)null)
-		{
-			using (BaseEntity.FlagsUpdateScope flagsUpdateScope = base.baseEntity.StartSetFlags(BaseEntity.FlagsUpdateMode.SendNetworkUpdate))
-			{
-				flagsUpdateScope.Set(f, state);
-			}
-		}
-	}
-
-	public bool IsPowered()
-	{
-		if ((Object)(object)base.baseEntity == (Object)null)
-		{
-			return false;
-		}
-		if (!base.baseEntity.HasFlag(BaseEntity.Flags.Reserved8))
-		{
-			return base.baseEntity is HeldBoomBox;
-		}
-		return true;
-	}
-
-	public bool IsOn()
-	{
-		if ((Object)(object)base.baseEntity == (Object)null)
-		{
-			return false;
-		}
-		return base.baseEntity.IsOn();
-	}
-
-	public bool HasFlag(BaseEntity.Flags f)
-	{
-		if ((Object)(object)base.baseEntity == (Object)null)
-		{
-			return false;
-		}
-		return base.baseEntity.HasFlag(f);
-	}
-}
-
-
-public interface ICassettePlayer
-{
-	BaseEntity ToBaseEntity { get; }
-
-	void OnCassetteInserted(Cassette c);
-
-	void OnCassetteRemoved(Cassette c);
-}
-
-
-using UnityEngine;
-
-public class DiscoFloor : AudioVisualisationEntity
-{
-	public float GradientDuration = 3f;
-
-	public float VolumeSensitivityMultiplier = 3f;
-
-	public float BaseSpeed;
-
-	public Light[] LightSources;
-
-	public DiscoFloorMesh FloorMesh;
-}
-
-
-using System;
-using UnityEngine;
-
-public class DiscoFloorColourLookups : PrefabAttribute, IClientComponent
-{
-	public float[] InOutLookup;
-
-	public float[] RadialLookup;
-
-	public float[] RippleLookup;
-
-	public float[] CheckerLookup;
-
-	public float[] BlockLookup;
-
-	public Gradient[] ColourGradients;
-
-	protected override Type GetIndexedType()
-	{
-		return typeof(DiscoFloorColourLookups);
-	}
-}
-
-
-using UnityEngine;
-
-public class DiscoFloorMesh : MonoBehaviour, IClientComponent
-{
-	public int GridRows = 5;
-
-	public int GridColumns = 5;
-
-	public float GridSize = 1f;
-
-	[Range(0f, 10f)]
-	public float TestOffset;
-
-	public Color OffColor = Color.grey;
-
-	public MeshRenderer Renderer;
-
-	public bool DrawInEditor;
-
-	public MeshFilter Filter;
-
-	public AnimationCurve customCurveX = AnimationCurve.Linear(0f, 0f, 1f, 1f);
-
-	public AnimationCurve customCurveY = AnimationCurve.Linear(0f, 0f, 1f, 1f);
-}
-
-
-public interface IAudioConnectionSource
-{
-	IOEntity ToEntity();
-}
-
-
-public class ItemModAssociatedEntityMobile : ItemModAssociatedEntity<MobileInventoryEntity>
-{
-	protected override bool AllowNullParenting => true;
-
-	public override void ServerCommand(Item item, string command, BasePlayer player)
-	{
-		base.ServerCommand(item, command, player);
-		MobileInventoryEntity associatedEntity = ItemModAssociatedEntity<MobileInventoryEntity>.GetAssociatedEntity(item);
-		if (command == "silenton")
-		{
-			associatedEntity.SetSilentMode(wantsSilent: true);
-		}
-		else if (command == "silentoff")
-		{
-			associatedEntity.SetSilentMode(wantsSilent: false);
-		}
-	}
-}
-
-
-public class ItemModCassette : ItemModAssociatedEntity<Cassette>
-{
-	public int noteSpriteIndex;
-
-	public PreloadedCassetteContent PreloadedContent;
-
-	protected override bool AllowNullParenting => true;
-
-	protected override bool AllowHeldEntityParenting => true;
-
-	protected override void OnAssociatedItemCreated(Cassette ent)
-	{
-		base.OnAssociatedItemCreated(ent);
-		ent.AssignPreloadContent();
-	}
-}
-
-
-using System;
-using UnityEngine;
-
-public class LaserLight : AudioVisualisationEntity
-{
-	[Serializable]
-	public struct ColourSetting
-	{
-		public Material LaserMaterial;
-
-		public Color PointLightColour;
-
-		[ColorUsage(false, true)]
-		public Color DotColour;
-
-		public Color FlareColour;
-	}
-
-	public Animator LaserAnimator;
-
-	public LineRenderer[] LineRenderers;
-
-	public MeshRenderer[] DotRenderers;
-
-	public MeshRenderer FlareRenderer;
-
-	public Light[] LightSources;
-
-	public ColourSetting RedSettings;
-
-	public ColourSetting GreenSettings;
-
-	public ColourSetting BlueSettings;
-
-	public ColourSetting YellowSettings;
-
-	public ColourSetting PinkSettings;
-
-	public override void OnFlagsChanged(Flags old, Flags next)
-	{
-		base.OnFlagsChanged(old, next);
-	}
-}
-
-
-using System;
-using UnityEngine;
-
-[Serializable]
-public struct ColourSetting
-{
-	public Material LaserMaterial;
-
-	public Color PointLightColour;
-
-	[ColorUsage(false, true)]
-	public Color DotColour;
-
-	public Color FlareColour;
-}
-
-
-public class MicrophoneStandIOEntity : IOEntity, IAudioConnectionSource
-{
-	public int PowerCost = 5;
-
-	public TriggerBase InstrumentTrigger;
-
-	public bool IsStatic;
-
-	public override int ConsumptionAmount()
-	{
-		return PowerCost;
-	}
-
-	public override int DesiredPower(int inputIndex = 0)
-	{
-		return PowerCost;
-	}
-
-	public override int MaximalPowerOutput()
-	{
-		if (IsStatic)
-		{
-			return 100;
-		}
-		return base.MaximalPowerOutput();
-	}
-
-	public override int CalculateCurrentEnergy(int inputAmount, int inputSlot)
-	{
-		if (IsStatic)
-		{
-			return 100;
-		}
-		return base.CalculateCurrentEnergy(inputAmount, inputSlot);
-	}
-
-	public override int GetPassthroughAmount(int outputSlot = 0)
-	{
-		if (IsStatic)
-		{
-			return 100;
-		}
-		return base.GetPassthroughAmount(outputSlot);
-	}
-
-	public override bool IsRootEntity()
-	{
-		if (IsStatic)
-		{
-			return true;
-		}
-		return base.IsRootEntity();
-	}
-
-	public IOEntity ToEntity()
-	{
-		return this;
-	}
-}
-
-
-public class MobileInventoryEntity : BaseEntity
-{
-	public SoundDefinition ringingLoop;
-
-	public SoundDefinition silentLoop;
-
-	public const Flags Ringing = Flags.Reserved1;
-
-	public static Flags Flag_Silent = Flags.Reserved2;
-
-	public void ToggleRinging(bool state)
-	{
-		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-		flagsUpdateScope.Set(Flags.Reserved1, state);
-	}
-
-	public void SetSilentMode(bool wantsSilent)
-	{
-		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-		flagsUpdateScope.Set(Flag_Silent, wantsSilent);
-	}
-}
-
-
-using UnityEngine;
-
-public class NPCPhoneNumber
-{
-	public readonly IConversationProvider Provider;
-
-	public readonly ConversationData Conversation;
-
-	public int Number;
-
-	public Phrase Name
-	{
-		get
-		{
-			if (!((Object)(object)Conversation != (Object)null))
-			{
-				return Provider.GetPhoneDirectoryName();
-			}
-			return Conversation.phoneNumberName;
-		}
-	}
-
-	public NPCPhoneNumber(IConversationProvider provider, ConversationData conversation, int number)
-	{
-		Provider = provider;
-		Conversation = conversation;
-		Number = number;
-	}
-
-	public ConversationData GetConversationFor(BasePlayer player)
-	{
-		if ((Object)(object)Conversation == (Object)null)
-		{
-			return Provider.GetPhoneConversationFor(player);
-		}
-		if (!Conversation.IsAvailableByPhone(player, Provider))
-		{
-			return null;
-		}
-		return Conversation;
-	}
-}
-
-
-using System;
-using System.Collections.Generic;
-using Facepunch;
-using Facepunch.Rust;
-using Network;
-using Oxide.Core;
-using ProtoBuf;
-using Rust;
-using UnityEngine;
-
-public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
-{
-	private PhoneController activeOtherPhoneController;
-
-	private NPCPhoneNumber activeNPCNumber;
-
-	private BasePlayer playerCallingNpc;
-
-	private TimeSince lastVoicemailPlay;
-
-	private uint pendingVoicemail;
-
-	private BasePlayer pendingVoicemailPlayer;
-
-	private BasePlayer voicemailCaller;
-
-	private int voicemailNumber;
-
-	private TimeUntil voicemailTimeLeft;
-
-	public int PhoneNumber;
-
-	public string PhoneName;
-
-	public bool CanModifyPhoneName = true;
-
-	public bool CanSaveNumbers = true;
-
-	public bool RequirePower = true;
-
-	public bool RequireParent;
-
-	public const float CallWaitingTime = 24f;
-
-	public const float VoicemailLength = 10f;
-
-	public bool AppendGridToName;
-
-	public bool IsMobile;
-
-	public bool CanSaveVoicemail;
-
-	public GameObjectRef PhoneDialog;
-
-	public VoiceProcessor VProcessor;
-
-	public PreloadedCassetteContent PreloadedContent;
-
-	public SoundDefinition DialToneSfx;
-
-	public SoundDefinition RingingSfx;
-
-	public SoundDefinition ErrorSfx;
-
-	public SoundDefinition CallIncomingWhileBusySfx;
-
-	public SoundDefinition PickupHandsetSfx;
-
-	public SoundDefinition PutDownHandsetSfx;
-
-	public SoundDefinition FailedWrongNumber;
-
-	public SoundDefinition FailedNoAnswer;
-
-	public SoundDefinition FailedNetworkBusy;
-
-	public SoundDefinition FailedEngaged;
-
-	public SoundDefinition FailedRemoteHangUp;
-
-	public SoundDefinition FailedSelfHangUp;
-
-	public Light RingingLight;
-
-	public float RingingLightFrequency = 0.4f;
-
-	public AudioSource answeringMachineSound;
-
-	[NonSerialized]
-	public EntityRef currentPlayerRef;
-
-	[NonSerialized]
-	public List<VoicemailEntry> savedVoicemail;
-
-	public Telephone.CallState serverState { get; set; }
-
-	public bool IsCallingNPC => activeNPCNumber != null;
-
-	private int ConnectedCallNumber
-	{
-		get
-		{
-			if (!((Object)(object)activeOtherPhoneController != (Object)null))
-			{
-				if (activeNPCNumber == null)
-				{
-					return 0;
-				}
-				return activeNPCNumber.Number;
-			}
-			return activeOtherPhoneController.PhoneNumber;
-		}
-	}
-
-	public uint AnsweringMessageId
-	{
-		get
-		{
-			if (!(base.baseEntity is Telephone telephone))
-			{
-				return 0u;
-			}
-			return telephone.AnsweringMessageId;
-		}
-	}
-
-	public int MaxVoicemailSlots
-	{
-		get
-		{
-			if (!((Object)(object)cachedCassette != (Object)null))
-			{
-				return 0;
-			}
-			return cachedCassette.MaximumVoicemailSlots;
-		}
-	}
-
-	public BasePlayer currentPlayer
-	{
-		get
-		{
-			if (currentPlayerRef.IsValid(isServer))
-			{
-				return currentPlayerRef.Get(isServer).ToPlayer();
-			}
-			return null;
-		}
-		set
-		{
-			currentPlayerRef.Set(value);
-		}
-	}
-
-	private bool isServer
-	{
-		get
-		{
-			if ((Object)(object)base.baseEntity != (Object)null)
-			{
-				return base.baseEntity.isServer;
-			}
-			return false;
-		}
-	}
-
-	public int lastDialedNumber { get; set; }
-
-	public PhoneDirectory savedNumbers { get; set; }
-
-	public BaseEntity ParentEntity => base.baseEntity;
-
-	private Cassette cachedCassette
-	{
-		get
-		{
-			if (!((Object)(object)base.baseEntity != (Object)null) || !(base.baseEntity is Telephone telephone))
-			{
-				return null;
-			}
-			return telephone.cachedCassette;
-		}
-	}
-
-	public void ServerInit()
-	{
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		if (PhoneNumber == 0 && !Application.isLoadingSave)
-		{
-			PhoneNumber = TelephoneManager.GetUnusedTelephoneNumber();
-			if (AppendGridToName & !string.IsNullOrEmpty(PhoneName))
-			{
-				PhoneName = PhoneName + " [" + MapHelper.PositionToString(((Component)this).transform.position) + "]";
-			}
-			TelephoneManager.RegisterTelephone(this);
-		}
-	}
-
-	public void PostServerLoad()
-	{
-		currentPlayer = null;
-		base.baseEntity.SetFlagLocal(BaseEntity.Flags.Busy, b: false);
-		TelephoneManager.RegisterTelephone(this);
-	}
-
-	public void DoServerDestroy()
-	{
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		TelephoneManager.DeregisterTelephone(this);
-		FileStorage.server.RemoveAll(base.baseEntity.net.ID);
-	}
-
-	public void ClearCurrentUser(BaseEntity.RPCMessage msg)
-	{
-		ClearCurrentUser();
-	}
-
-	public void ClearCurrentUser()
-	{
-		if ((Object)(object)currentPlayer != (Object)null)
-		{
-			currentPlayer.SetActiveTelephone(null);
-			currentPlayer = null;
-		}
-		using BaseEntity.FlagsUpdateScope flagsUpdateScope = base.baseEntity.StartSetFlags(BaseEntity.FlagsUpdateMode.SendNetworkUpdate);
-		flagsUpdateScope.Set(BaseEntity.Flags.Busy, b: false);
-	}
-
-	public void SetCurrentUser(BaseEntity.RPCMessage msg)
-	{
-		BasePlayer player = msg.player;
-		if (!((Object)(object)currentPlayer == (Object)(object)player))
-		{
-			UpdateServerPlayer(player);
-			if (serverState == Telephone.CallState.Dialing || serverState == Telephone.CallState.Ringing || serverState == Telephone.CallState.InProcess)
-			{
-				ServerHangUp(default(BaseEntity.RPCMessage));
-			}
-		}
-	}
-
-	private void UpdateServerPlayer(BasePlayer newPlayer)
-	{
-		if (!((Object)(object)currentPlayer == (Object)(object)newPlayer))
-		{
-			if ((Object)(object)currentPlayer != (Object)null)
-			{
-				currentPlayer.SetActiveTelephone(null);
-			}
-			currentPlayer = newPlayer;
-			using (BaseEntity.FlagsUpdateScope flagsUpdateScope = base.baseEntity.StartSetFlags(BaseEntity.FlagsUpdateMode.SendNetworkUpdate))
-			{
-				flagsUpdateScope.Set(BaseEntity.Flags.Busy, (Object)(object)currentPlayer != (Object)null);
-			}
-			if ((Object)(object)currentPlayer != (Object)null)
-			{
-				currentPlayer.SetActiveTelephone(this);
-			}
-		}
-	}
-
-	public void InitiateCall(BaseEntity.RPCMessage msg)
-	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
-		{
-			int number = msg.read.Int32();
-			CallPhone(number);
-		}
-	}
-
-	public void CallPhone(int number)
-	{
-		if (number == PhoneNumber)
-		{
-			OnDialFailed(Telephone.DialFailReason.CallSelf);
-			return;
-		}
-		PhoneController telephone = TelephoneManager.GetTelephone(number);
-		if ((Object)(object)telephone != (Object)null)
-		{
-			if (TelephoneManager.GetCurrentActiveCalls() + 1 > TelephoneManager.MaxConcurrentCalls)
-			{
-				OnDialFailed(Telephone.DialFailReason.NetworkBusy);
-			}
-			else if (Interface.CallHook("OnPhoneDial", (object)this, (object)telephone, (object)currentPlayer) == null)
-			{
-				if (telephone.serverState == Telephone.CallState.Idle && telephone.CanReceiveCall())
-				{
-					SetPhoneState(Telephone.CallState.Dialing);
-					lastDialedNumber = number;
-					activeOtherPhoneController = telephone;
-					activeOtherPhoneController.ReceiveCallFrom(this);
-				}
-				else
-				{
-					OnDialFailed(Telephone.DialFailReason.Engaged);
-					telephone.OnIncomingCallWhileBusy();
-				}
-			}
-		}
-		else
-		{
-			NPCPhoneNumber nPCPhone = TelephoneManager.GetNPCPhone(number);
-			ConversationData conversationData = nPCPhone?.GetConversationFor(currentPlayer);
-			if ((Object)(object)conversationData != (Object)null)
-			{
-				CallNPC(nPCPhone, conversationData);
-			}
-			else
-			{
-				OnDialFailed(Telephone.DialFailReason.WrongNumber);
-			}
-		}
-	}
-
-	private void CallNPC(NPCPhoneNumber npcNumber, ConversationData conversation)
-	{
-		if (activeNPCNumber == null && !((Object)(object)activeOtherPhoneController != (Object)null))
-		{
-			BasePlayer basePlayer = currentPlayer;
-			if ((Object)(object)basePlayer == (Object)null)
-			{
-				OnDialFailed(Telephone.DialFailReason.TimedOut);
-				return;
-			}
-			if (!npcNumber.Provider.BeginPhoneConversation(basePlayer, this, conversation))
-			{
-				OnDialFailed(Telephone.DialFailReason.TimedOut);
-				return;
-			}
-			lastDialedNumber = npcNumber.Number;
-			activeNPCNumber = npcNumber;
-			playerCallingNpc = basePlayer;
-			SetPhoneState(Telephone.CallState.InProcess);
-		}
-	}
-
-	public void OnNPCConversationEnded()
-	{
-		if (activeNPCNumber != null)
-		{
-			activeNPCNumber = null;
-			playerCallingNpc = null;
-			ServerHangUp();
-		}
-	}
-
-	private void EndNPCCall()
-	{
-		if (activeNPCNumber != null)
-		{
-			NPCPhoneNumber nPCPhoneNumber = activeNPCNumber;
-			BasePlayer player = playerCallingNpc;
-			activeNPCNumber = null;
-			playerCallingNpc = null;
-			nPCPhoneNumber.Provider.OnConversationEnded(player);
-		}
-	}
-
-	private bool CanReceiveCall()
-	{
-		object obj = Interface.CallHook("CanReceiveCall", (object)this);
-		if (obj is bool)
-		{
-			return (bool)obj;
-		}
-		if (RequirePower && !IsPowered())
-		{
-			return false;
-		}
-		if (RequireParent && !base.baseEntity.HasParent())
-		{
-			return false;
-		}
-		return true;
-	}
-
-	public void AnswerPhone(BaseEntity.RPCMessage msg)
-	{
-		if (((FacepunchBehaviour)this).IsInvoking((Action)TimeOutDialing))
-		{
-			((FacepunchBehaviour)this).CancelInvoke((Action)TimeOutDialing);
-		}
-		if (!((Object)(object)activeOtherPhoneController == (Object)null))
-		{
-			BasePlayer player = msg.player;
-			if (Interface.CallHook("OnPhoneAnswer", (object)this, (object)activeOtherPhoneController) == null)
-			{
-				UpdateServerPlayer(player);
-				BeginCall();
-				activeOtherPhoneController.BeginCall();
-				Interface.CallHook("OnPhoneAnswered", (object)this, (object)activeOtherPhoneController);
-			}
-		}
-	}
-
-	public void ReceiveCallFrom(PhoneController t)
-	{
-		activeOtherPhoneController = t;
-		SetPhoneState(Telephone.CallState.Ringing);
-		((FacepunchBehaviour)this).Invoke((Action)TimeOutDialing, 24f);
-	}
-
-	private void TimeOutDialing()
-	{
-		if (Interface.CallHook("OnPhoneDialTimeout", (object)activeOtherPhoneController, (object)this, (object)activeOtherPhoneController.currentPlayer) == null)
-		{
-			if ((Object)(object)activeOtherPhoneController != (Object)null)
-			{
-				activeOtherPhoneController.ServerPlayAnsweringMessage(this);
-			}
-			SetPhoneState(Telephone.CallState.Idle);
-			Interface.CallHook("OnPhoneDialTimedOut", (object)activeOtherPhoneController, (object)this, (object)activeOtherPhoneController.currentPlayer);
-		}
-	}
-
-	public void OnDialFailed(Telephone.DialFailReason reason)
-	{
-		if (Interface.CallHook("OnPhoneDialFail", (object)this, (object)reason, (object)currentPlayer) == null)
-		{
-			SetPhoneState(Telephone.CallState.Idle);
-			base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("ClientOnDialFailed"), (int)reason);
-			activeOtherPhoneController = null;
-			EndNPCCall();
-			if (((FacepunchBehaviour)this).IsInvoking((Action)TimeOutCall))
-			{
-				((FacepunchBehaviour)this).CancelInvoke((Action)TimeOutCall);
-			}
-			if (((FacepunchBehaviour)this).IsInvoking((Action)TriggerTimeOut))
-			{
-				((FacepunchBehaviour)this).CancelInvoke((Action)TriggerTimeOut);
-			}
-			if (((FacepunchBehaviour)this).IsInvoking((Action)TimeOutDialing))
-			{
-				((FacepunchBehaviour)this).CancelInvoke((Action)TimeOutDialing);
-			}
-			Interface.CallHook("OnPhoneDialFailed", (object)this, (object)reason, (object)currentPlayer);
-		}
-	}
-
-	public void ServerPlayAnsweringMessage(PhoneController fromPhone)
-	{
-		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0099: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ff: Unknown result type (might be due to invalid IL or missing references)
-		NetworkableId arg = default(NetworkableId);
-		uint num = 0u;
-		uint arg2 = 0u;
-		if ((Object)(object)activeOtherPhoneController != (Object)null && (Object)(object)activeOtherPhoneController.cachedCassette != (Object)null)
-		{
-			arg = activeOtherPhoneController.cachedCassette.net.ID;
-			num = activeOtherPhoneController.cachedCassette.AudioId;
-			if (num == 0)
-			{
-				arg2 = activeOtherPhoneController.cachedCassette.PreloadContent.GetSoundContentId(activeOtherPhoneController.cachedCassette.PreloadedAudio);
-			}
-		}
-		if (((NetworkableId)(ref arg)).IsValid)
-		{
-			base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("ClientPlayAnsweringMessage"), arg, num, arg2, fromPhone.HasVoicemailSlot() ? 1 : 0, activeOtherPhoneController.PhoneNumber);
-			if (fromPhone.HasVoicemailSlot())
-			{
-				voicemailCaller = currentPlayer;
-				voicemailNumber = activeOtherPhoneController.PhoneNumber;
-				voicemailTimeLeft = TimeUntil.op_Implicit(activeOtherPhoneController.cachedCassette.MaxCassetteLength + 10f + 10f);
-			}
-			((FacepunchBehaviour)this).Invoke((Action)TriggerTimeOut, activeOtherPhoneController.cachedCassette.MaxCassetteLength);
-		}
-		else
-		{
-			OnDialFailed(Telephone.DialFailReason.TimedOut);
-		}
-	}
-
-	private void TriggerTimeOut()
-	{
-		OnDialFailed(Telephone.DialFailReason.TimedOut);
-	}
-
-	public void SetPhoneStateWithPlayer(Telephone.CallState state)
-	{
-		serverState = state;
-		base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("SetClientState"), (int)serverState, ConnectedCallNumber);
-		if (base.baseEntity is MobilePhone mobilePhone)
-		{
-			mobilePhone.ToggleRinging(state == Telephone.CallState.Ringing);
-		}
-	}
-
-	private void SetPhoneState(Telephone.CallState state)
-	{
-		if (state == Telephone.CallState.Idle && (Object)(object)currentPlayer == (Object)null)
-		{
-			using BaseEntity.FlagsUpdateScope flagsUpdateScope = base.baseEntity.StartSetFlags(BaseEntity.FlagsUpdateMode.SendNetworkUpdate);
-			flagsUpdateScope.Set(BaseEntity.Flags.Busy, b: false);
-		}
-		serverState = state;
-		base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("SetClientState"), (int)serverState, ConnectedCallNumber);
-		if (base.baseEntity is Telephone telephone)
-		{
-			telephone.MarkDirtyForceUpdateOutputs();
-		}
-		if (base.baseEntity is MobilePhone mobilePhone)
-		{
-			mobilePhone.ToggleRinging(state == Telephone.CallState.Ringing);
-		}
-	}
-
-	public void BeginCall()
-	{
-		if (Interface.CallHook("OnPhoneCallStart", (object)this, (object)activeOtherPhoneController, (object)currentPlayer) == null)
-		{
-			if (IsMobile && (Object)(object)activeOtherPhoneController != (Object)null && !activeOtherPhoneController.RequirePower)
-			{
-				_ = (Object)(object)currentPlayer != (Object)null;
-			}
-			SetPhoneStateWithPlayer(Telephone.CallState.InProcess);
-			((FacepunchBehaviour)this).Invoke((Action)TimeOutCall, (float)TelephoneManager.MaxCallLength);
-			Interface.CallHook("OnPhoneCallStarted", (object)this, (object)activeOtherPhoneController, (object)currentPlayer);
-		}
-	}
-
-	public void ServerHangUp(BaseEntity.RPCMessage msg)
-	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
-		{
-			ServerHangUp();
-		}
-	}
-
-	public void ServerHangUp()
-	{
-		if ((Object)(object)activeOtherPhoneController != (Object)null)
-		{
-			activeOtherPhoneController.RemoteHangUp();
-		}
-		SelfHangUp();
-	}
-
-	private void SelfHangUp()
-	{
-		OnDialFailed(Telephone.DialFailReason.SelfHangUp);
-	}
-
-	private void RemoteHangUp()
-	{
-		OnDialFailed(Telephone.DialFailReason.RemoteHangUp);
-	}
-
-	private void TimeOutCall()
-	{
-		OnDialFailed(Telephone.DialFailReason.TimeOutDuringCall);
-	}
-
-	public void OnReceivedVoiceFromUser(ReadOnlySpan<byte> data)
-	{
-		if ((Object)(object)activeOtherPhoneController != (Object)null)
-		{
-			activeOtherPhoneController.OnReceivedDataFromConnectedPhone(data);
-		}
-	}
-
-	public void OnReceivedDataFromConnectedPhone(ReadOnlySpan<byte> data)
-	{
-		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		BaseEntity obj = base.baseEntity;
-		SendInfo sendInfo = default(SendInfo);
-		((SendInfo)(ref sendInfo))..ctor(BaseNetworkable.GetConnectionsWithin(((Component)this).transform.position, 15f));
-		sendInfo.priority = (Priority)0;
-		obj.ClientRPC(RpcTarget.SendInfo("OnReceivedVoice", sendInfo), data.Length, data);
-	}
-
-	public void OnIncomingCallWhileBusy()
-	{
-		base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("OnIncomingCallDuringCall"));
-	}
-
-	private void DestroyServer()
-	{
-		if (isServer && serverState != 0 && (Object)(object)activeOtherPhoneController != (Object)null)
-		{
-			activeOtherPhoneController.RemoteHangUp();
-		}
-		EndNPCCall();
-	}
-
-	public void RPC_UpdatePhoneName(BaseEntity.RPCMessage msg)
-	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
-		{
-			string newName = msg.read.String(256, false);
-			UpdatePhoneName(newName);
-		}
-	}
-
-	public void UpdatePhoneName(string newName)
-	{
-		if (newName.Length > 30)
-		{
-			newName = newName.Substring(0, 30);
-		}
-		if (Interface.CallHook("OnPhoneNameUpdate", (object)this, (object)newName, (object)currentPlayer) == null)
-		{
-			PhoneName = newName;
-			base.baseEntity.SendNetworkUpdate();
-			Interface.CallHook("OnPhoneNameUpdated", (object)this, (object)PhoneName, (object)currentPlayer);
-		}
-	}
-
-	private void InitSavedNumbers()
-	{
-		if (savedNumbers == null)
-		{
-			savedNumbers = Pool.Get<PhoneDirectory>();
-		}
-		if (savedNumbers.entries == null)
-		{
-			savedNumbers.entries = Pool.Get<List<DirectoryEntry>>();
-		}
-	}
-
-	public void Server_RequestPhoneDirectory(BaseEntity.RPCMessage msg)
-	{
-		if ((Object)(object)msg.player != (Object)(object)currentPlayer)
-		{
-			return;
-		}
-		int page = msg.read.Int32();
-		PhoneDirectory val = Pool.Get<PhoneDirectory>();
-		try
-		{
-			TelephoneManager.GetPhoneDirectory(msg.player, PhoneNumber, page, 12, val);
-			base.baseEntity.ClientRPC(RpcTarget.Player("ReceivePhoneDirectory", msg.player), val);
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-
-	public void Server_AddSavedNumber(BaseEntity.RPCMessage msg)
-	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
-		{
-			int number = msg.read.Int32();
-			string phoneName = msg.read.String(256, false);
-			InitSavedNumbers();
-			if (savedNumbers.entries.Count < 10)
-			{
-				AddSavedNumber(number, phoneName);
-			}
-		}
-	}
-
-	public void AddSavedNumber(int number, string phoneName)
-	{
-		InitSavedNumbers();
-		if (IsSavedContactValid(phoneName, number))
-		{
-			DirectoryEntry val = Pool.Get<DirectoryEntry>();
-			val.phoneName = phoneName;
-			val.phoneNumber = number;
-			val.ShouldPool = false;
-			savedNumbers.ShouldPool = false;
-			savedNumbers.entries.Add(val);
-			base.baseEntity.SendNetworkUpdate();
-		}
-	}
-
-	public void Server_RemoveSavedNumber(BaseEntity.RPCMessage msg)
-	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
-		{
-			uint number = msg.read.UInt32();
-			if (savedNumbers.entries.RemoveAll((DirectoryEntry p) => p.phoneNumber == number) > 0)
-			{
-				base.baseEntity.SendNetworkUpdate();
-			}
-		}
-	}
-
-	public string GetDirectoryName()
-	{
-		return PhoneName;
-	}
-
-	public void WatchForDisconnects()
-	{
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-		bool flag = false;
-		if ((Object)(object)currentPlayer != (Object)null)
-		{
-			if (currentPlayer.IsSleeping())
-			{
-				flag = true;
-			}
-			if (currentPlayer.IsDead())
-			{
-				flag = true;
-			}
-			if (Vector3.SqrMagnitude(((Component)this).transform.position - ((Component)currentPlayer).transform.position) > 25f)
-			{
-				flag = true;
-			}
-		}
-		else
-		{
-			flag = true;
-		}
-		if (flag)
-		{
-			ServerHangUp();
-			ClearCurrentUser();
-		}
-	}
-
-	public void OnParentChanged(BaseEntity newParent)
-	{
-		if ((Object)(object)newParent != (Object)null && newParent is BasePlayer)
-		{
-			TelephoneManager.RegisterTelephone(this, checkPhoneNumber: true);
-		}
-		else
-		{
-			TelephoneManager.DeregisterTelephone(this);
-		}
-	}
-
-	private bool HasVoicemailSlot()
-	{
-		return MaxVoicemailSlots > 0;
-	}
-
-	public void ServerSendVoicemail(BaseEntity.RPCMessage msg)
-	{
-		//IL_0023: Unknown result type (might be due to invalid IL or missing references)
-		if (!((Object)(object)msg.player == (Object)null) && !((Object)(object)msg.player != (Object)(object)voicemailCaller) && !(TimeUntil.op_Implicit(voicemailTimeLeft) <= 0f))
-		{
-			voicemailCaller = null;
-			byte[] array = msg.read.BytesWithSize(10485760u, false);
-			PhoneController telephone = TelephoneManager.GetTelephone(msg.read.Int32());
-			if (!((Object)(object)telephone == (Object)null) && telephone.PhoneNumber == voicemailNumber && !((Object)(object)telephone.cachedCassette == (Object)null) && Cassette.IsOggValid(array, telephone.cachedCassette))
-			{
-				telephone.SaveVoicemail(array, msg.player.displayName);
-				Analytics.Azure.OnUGCCreated(msg.player, telephone.baseEntity, "voicemail", array.Length);
-			}
-		}
-	}
-
-	public void SaveVoicemail(byte[] data, string playerName)
-	{
-		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
-		uint audioId = FileStorage.server.StoreByCrc(base.baseEntity.net.ID, FileStorage.Type.ogg, data);
-		if (savedVoicemail == null)
-		{
-			savedVoicemail = Pool.Get<List<VoicemailEntry>>();
-		}
-		VoicemailEntry val = Pool.Get<VoicemailEntry>();
-		val.audioId = audioId;
-		val.timestamp = DateTime.Now.ToBinary();
-		val.userName = playerName;
-		val.ShouldPool = false;
-		savedVoicemail.Add(val);
-		while (savedVoicemail.Count > MaxVoicemailSlots)
-		{
-			uint audioId2 = savedVoicemail[0].audioId;
-			savedVoicemail.RemoveAt(0);
-			RemoveVoicemailFile(audioId2);
-		}
-		base.baseEntity.SendNetworkUpdate();
-	}
-
-	public void ServerPlayVoicemail(BaseEntity.RPCMessage msg)
-	{
-		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
-		if (!((Object)(object)cachedCassette == (Object)null) && !((Object)(object)msg.player != (Object)(object)currentPlayer))
-		{
-			pendingVoicemail = msg.read.UInt32();
-			pendingVoicemailPlayer = msg.player;
-			((FacepunchBehaviour)this).Invoke((Action)PlayPendingVoicemail, Mathf.Max(1f - TimeSince.op_Implicit(lastVoicemailPlay), 0f));
-		}
-	}
-
-	private void PlayPendingVoicemail()
-	{
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
-		if (!((Object)(object)currentPlayer != (Object)(object)pendingVoicemailPlayer) && savedVoicemail != null && savedVoicemail.Exists((VoicemailEntry v) => v.audioId == pendingVoicemail))
-		{
-			lastVoicemailPlay = TimeSince.op_Implicit(0f);
-			base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("ClientToggleVoicemail"), 1, pendingVoicemail);
-		}
-	}
-
-	public void ServerStopVoicemail(BaseEntity.RPCMessage msg)
-	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
-		{
-			((FacepunchBehaviour)this).CancelInvoke((Action)PlayPendingVoicemail);
-			base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("ClientToggleVoicemail"), 0, 0);
-		}
-	}
-
-	public void ServerDeleteVoicemail(BaseEntity.RPCMessage msg)
-	{
-		if ((Object)(object)msg.player != (Object)(object)currentPlayer || savedVoicemail == null)
-		{
-			return;
-		}
-		uint num = msg.read.UInt32();
-		for (int i = 0; i < savedVoicemail.Count; i++)
-		{
-			if (savedVoicemail[i].audioId == num)
-			{
-				VoicemailEntry obj = savedVoicemail[i];
-				obj.ShouldPool = true;
-				obj.Dispose();
-				savedVoicemail.RemoveAt(i);
-				RemoveVoicemailFile(num);
-				base.baseEntity.SendNetworkUpdate();
-				break;
-			}
-		}
-	}
-
-	public void DeleteAllVoicemail()
-	{
-		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
-		if (savedVoicemail == null)
-		{
-			return;
-		}
-		foreach (VoicemailEntry item in savedVoicemail)
-		{
-			item.ShouldPool = true;
-			FileStorage.server.Remove(base.baseEntity.net.ID, item.audioId);
-		}
-		Pool.Free<VoicemailEntry>(ref savedVoicemail, false);
-	}
-
-	private void RemoveVoicemailFile(uint audioId)
-	{
-		//IL_0048: Unknown result type (might be due to invalid IL or missing references)
-		foreach (VoicemailEntry item in savedVoicemail)
-		{
-			if (item.audioId == audioId)
-			{
-				return;
-			}
-		}
-		FileStorage.server.Remove(base.baseEntity.net.ID, audioId);
-	}
-
-	public override void InitShared()
-	{
-		base.InitShared();
-		UpdateBaseEntity();
-	}
-
-	public override void DestroyShared()
-	{
-		DestroyServer();
-	}
-
-	private bool IsPowered()
-	{
-		if ((Object)(object)base.baseEntity != (Object)null && base.baseEntity is IOEntity iOEntity)
-		{
-			return iOEntity.IsPowered();
-		}
-		return false;
-	}
-
-	public bool IsSavedContactValid(string contactName, int contactNumber)
-	{
-		if (contactName.Length <= 0 || contactName.Length > 30)
-		{
-			return false;
-		}
-		if (contactNumber < 10000000 || contactNumber >= 100000000)
-		{
-			return false;
-		}
-		return true;
-	}
-
-	public void OnFlagsChanged(BaseEntity.Flags old, BaseEntity.Flags next)
-	{
-	}
-}
-
-
-using UnityEngine;
-
-public class PreloadedCassetteContent : ScriptableObject
-{
-	public enum PreloadType
-	{
-		Short,
-		Medium,
-		Long
-	}
-
-	public SoundDefinition[] ShortTapeContent;
-
-	public SoundDefinition[] MediumTapeContent;
-
-	public SoundDefinition[] LongTapeContent;
-
-	public SoundDefinition GetSoundContent(int index, PreloadType type)
-	{
-		return type switch
-		{
-			PreloadType.Short => GetDefinition(index, ShortTapeContent), 
-			PreloadType.Medium => GetDefinition(index, MediumTapeContent), 
-			PreloadType.Long => GetDefinition(index, LongTapeContent), 
-			_ => null, 
-		};
-	}
-
-	private SoundDefinition GetDefinition(int index, SoundDefinition[] array)
-	{
-		index = Mathf.Clamp(index, 0, array.Length);
-		return array[index];
-	}
-
-	public uint GetSoundContentId(SoundDefinition def)
-	{
-		uint num = 0u;
-		SoundDefinition[] shortTapeContent = ShortTapeContent;
-		for (int i = 0; i < shortTapeContent.Length; i++)
-		{
-			if ((Object)(object)shortTapeContent[i] == (Object)(object)def)
-			{
-				return num;
-			}
-			num++;
-		}
-		shortTapeContent = MediumTapeContent;
-		for (int i = 0; i < shortTapeContent.Length; i++)
-		{
-			if ((Object)(object)shortTapeContent[i] == (Object)(object)def)
-			{
-				return num;
-			}
-			num++;
-		}
-		shortTapeContent = LongTapeContent;
-		for (int i = 0; i < shortTapeContent.Length; i++)
-		{
-			if ((Object)(object)shortTapeContent[i] == (Object)(object)def)
-			{
-				return num;
-			}
-			num++;
-		}
-		return num;
-	}
-
-	public SoundDefinition GetSoundContent(uint id)
-	{
-		int num = 0;
-		SoundDefinition[] shortTapeContent = ShortTapeContent;
-		foreach (SoundDefinition result in shortTapeContent)
-		{
-			if (num++ == id)
-			{
-				return result;
-			}
-		}
-		shortTapeContent = MediumTapeContent;
-		foreach (SoundDefinition result2 in shortTapeContent)
-		{
-			if (num++ == id)
-			{
-				return result2;
-			}
-		}
-		shortTapeContent = LongTapeContent;
-		foreach (SoundDefinition result3 in shortTapeContent)
-		{
-			if (num++ == id)
-			{
-				return result3;
-			}
-		}
-		return null;
-	}
-}
-
-
-public enum PreloadType
-{
-	Short,
-	Medium,
-	Long
-}
-
-
-using UnityEngine;
-
-[CreateAssetMenu]
-public class RadioPlaylist : BaseScriptableObject
-{
-	public string LocalName;
-
-	public string Url;
-
-	public AudioClip[] Playlist;
-
-	public float PlaylistLength;
-}
-
-
-using System;
-using System.Collections.Generic;
-using Development.Attributes;
-using Facepunch;
-using ProtoBuf;
-using UnityEngine;
-
-[ResetStaticFields]
-public static class TelephoneManager
-{
-	public const int MaxPhoneNumber = 99990000;
-
-	public const int MinPhoneNumber = 10000000;
-
-	[ServerVar(Help = "(Generated) Maximum number of simultaneous active telephone calls allowed on the server at any time")]
-	public static int MaxConcurrentCalls = 10;
-
-	[ServerVar(Help = "(Generated) Maximum duration in seconds a telephone call can remain active before it is automatically terminated")]
-	public static int MaxCallLength = 120;
-
-	public static Dictionary<int, PhoneController> allTelephones = new Dictionary<int, PhoneController>();
-
-	private static Dictionary<int, NPCPhoneNumber> npcPhones = new Dictionary<int, NPCPhoneNumber>();
-
-	public static int maxAssignedPhoneNumber = 99990000;
-
-	public static IReadOnlyCollection<PhoneController> AllTelephones => allTelephones.Values;
-
-	public static IReadOnlyCollection<NPCPhoneNumber> AllNPCPhones => npcPhones.Values;
-
-	public static bool IsNumberInUse(int number)
-	{
-		if (!allTelephones.ContainsKey(number))
-		{
-			return npcPhones.ContainsKey(number);
-		}
-		return true;
-	}
-
-	public static int GetUnusedTelephoneNumber()
-	{
-		int num = Random.Range(10000000, 99990000);
-		int num2 = 0;
-		int num3 = 1000;
-		while (IsNumberInUse(num) && num2 < num3)
-		{
-			num2++;
-			num = Random.Range(10000000, 99990000);
-		}
-		if (num2 == num3)
-		{
-			num = maxAssignedPhoneNumber + 1;
-		}
-		maxAssignedPhoneNumber = Mathf.Max(maxAssignedPhoneNumber, num);
-		return num;
-	}
-
-	public static void RegisterTelephone(PhoneController t, bool checkPhoneNumber = false)
-	{
-		if (checkPhoneNumber && allTelephones.ContainsKey(t.PhoneNumber) && (Object)(object)allTelephones[t.PhoneNumber] != (Object)(object)t)
-		{
-			t.PhoneNumber = GetUnusedTelephoneNumber();
-		}
-		if (!allTelephones.ContainsKey(t.PhoneNumber) && t.PhoneNumber != 0)
-		{
-			allTelephones.Add(t.PhoneNumber, t);
-			maxAssignedPhoneNumber = Mathf.Max(maxAssignedPhoneNumber, t.PhoneNumber);
-		}
-	}
-
-	public static void DeregisterTelephone(PhoneController t)
-	{
-		allTelephones.Remove(t.PhoneNumber);
-	}
-
-	public static PhoneController GetTelephone(int number)
-	{
-		return allTelephones.GetValueOrDefault(number);
-	}
-
-	public static void RegisterNPCPhone(NPCPhoneNumber phoneNumber)
-	{
-		DeregisterNPCPhone(phoneNumber);
-		if (phoneNumber.Number == 0 || IsNumberInUse(phoneNumber.Number))
-		{
-			phoneNumber.Number = GetUnusedTelephoneNumber();
-		}
-		npcPhones.Add(phoneNumber.Number, phoneNumber);
-		maxAssignedPhoneNumber = Mathf.Max(maxAssignedPhoneNumber, phoneNumber.Number);
-	}
-
-	public static void DeregisterNPCPhone(NPCPhoneNumber phoneNumber)
-	{
-		if (npcPhones.TryGetValue(phoneNumber.Number, out var value) && value == phoneNumber)
-		{
-			npcPhones.Remove(phoneNumber.Number);
-			return;
-		}
-		int num = 0;
-		foreach (KeyValuePair<int, NPCPhoneNumber> npcPhone in npcPhones)
-		{
-			if (npcPhone.Value == phoneNumber)
-			{
-				num = npcPhone.Key;
-				break;
-			}
-		}
-		if (num != 0)
-		{
-			npcPhones.Remove(num);
-		}
-	}
-
-	public static NPCPhoneNumber GetNPCPhone(int number)
-	{
-		return npcPhones.GetValueOrDefault(number);
-	}
-
-	public static PhoneController GetRandomTelephone(int ignoreNumber)
-	{
-		foreach (KeyValuePair<int, PhoneController> allTelephone in allTelephones)
-		{
-			if (allTelephone.Value.PhoneNumber != ignoreNumber)
-			{
-				return allTelephone.Value;
-			}
-		}
-		return null;
-	}
-
-	public static int GetCurrentActiveCalls()
-	{
-		int num = 0;
-		foreach (KeyValuePair<int, PhoneController> allTelephone in allTelephones)
-		{
-			if (allTelephone.Value.serverState != 0 && !allTelephone.Value.IsCallingNPC)
-			{
-				num++;
-			}
-		}
-		if (num == 0)
-		{
-			return 0;
-		}
-		return num / 2;
-	}
-
-	public static void GetPhoneDirectory(BasePlayer player, int ignoreNumber, int page, int perPage, PhoneDirectory directory)
-	{
-		directory.entries = Pool.Get<List<DirectoryEntry>>();
-		int startIndex = page * perPage;
-		int count = 0;
-		if (!AddNPCPhonesToDirectory() && !AddPhonesToDirectory(playerOnly: true) && !AddPhonesToDirectory(playerOnly: false))
-		{
-			directory.atEnd = true;
-		}
-		bool AddNPCPhonesToDirectory()
-		{
-			foreach (KeyValuePair<int, NPCPhoneNumber> npcPhone in npcPhones)
-			{
-				if (npcPhone.Key != ignoreNumber && !((Object)(object)npcPhone.Value.GetConversationFor(player) == (Object)null))
-				{
-					count++;
-					if (count >= startIndex)
-					{
-						DirectoryEntry val = Pool.Get<DirectoryEntry>();
-						Phrase name = npcPhone.Value.Name;
-						val.phoneName = name.english;
-						val.phoneNameToken = name.token;
-						val.phoneNumber = npcPhone.Key;
-						directory.entries.Add(val);
-						if (directory.entries.Count >= perPage)
-						{
-							directory.atEnd = false;
-							return true;
-						}
-					}
-				}
-			}
-			return false;
-		}
-		bool AddPhonesToDirectory(bool playerOnly)
-		{
-			foreach (KeyValuePair<int, PhoneController> allTelephone in allTelephones)
-			{
-				if (allTelephone.Key != ignoreNumber && !string.IsNullOrEmpty(allTelephone.Value.PhoneName) && (!playerOnly || allTelephone.Value.CanModifyPhoneName) && (playerOnly || !allTelephone.Value.CanModifyPhoneName))
-				{
-					count++;
-					if (count >= startIndex)
-					{
-						DirectoryEntry val2 = Pool.Get<DirectoryEntry>();
-						val2.phoneName = allTelephone.Value.GetDirectoryName();
-						val2.phoneNumber = allTelephone.Value.PhoneNumber;
-						directory.entries.Add(val2);
-						if (directory.entries.Count >= perPage)
-						{
-							directory.atEnd = false;
-							return true;
-						}
-					}
-				}
-			}
-			return false;
-		}
-	}
-
-	[ServerVar(Help = "(Generated) Prints a table of all registered telephone entities showing their number, directory name, and world position")]
-	public static void PrintAllPhones(Arg arg)
-	{
-		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0058: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0109: Unknown result type (might be due to invalid IL or missing references)
-		//IL_010e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_014d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0159: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0165: Unknown result type (might be due to invalid IL or missing references)
-		TextTable val = Pool.Get<TextTable>();
-		try
-		{
-			val.AddColumns(new string[4] { "Number", "Name", "Type", "Position" });
-			foreach (KeyValuePair<int, PhoneController> allTelephone in allTelephones)
-			{
-				Vector3 position = ((Component)allTelephone.Value).transform.position;
-				val.AddRow(new string[4]
-				{
-					allTelephone.Key.ToString(),
-					allTelephone.Value.GetDirectoryName(),
-					"PhoneController",
-					$"{position.x} {position.y} {position.z}"
-				});
-			}
-			foreach (KeyValuePair<int, NPCPhoneNumber> npcPhone in npcPhones)
-			{
-				Vector3 position2 = ((Component)npcPhone.Value.Provider.GetEntity()).transform.position;
-				val.AddRow(new string[4]
-				{
-					npcPhone.Key.ToString(),
-					npcPhone.Value.Name.english,
-					"NPC",
-					$"{position2.x} {position2.y} {position2.z}"
-				});
-			}
-			arg.ReplyWith(((object)val).ToString());
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public class AudioInterceptComponent : MonoBehaviour
-{
-}
-
-
-using System;
-using System.Collections.Generic;
-using ConVar;
-using Facepunch;
-using ProtoBuf;
-using UnityEngine;
-
-public class BaseCorpse : BaseCombatEntity, Hopper.IHopperTarget
-{
-	public GameObjectRef prefabRagdoll;
-
-	public BaseEntity parentEnt;
-
-	[NonSerialized]
-	public ResourceDispenser resourceDispenser;
-
-	public const float CORPSE_SLEEP_THRESHOLD = 0.05f;
-
-	protected Rigidbody rigidBody;
-
-	public bool blockDamageIfNotGather;
-
-	public const Flags FLAG_HOPPERANIMATING = Flags.Reserved1;
-
-	public const Flags FLAG_CORPSEBEINGCARRIED = Flags.Reserved3;
-
-	[NonSerialized]
-	public SpawnGroup spawnGroup;
-
-	private int birdInterestPointId;
-
-	private const float TerrainSpawnClearance = 0.25f;
-
-	private const float MaxTerrainLift = 1f;
-
-	private Action _removeCorpseCallback;
-
-	private const float RAGDOLL_PUSH_DIST = 0.5f;
-
-	private const float RAGDOLL_PUSH_FORCE = 2.5f;
-
-	public virtual bool CorpseIsRagdoll => false;
-
-	public bool IsSleeping
-	{
-		get
-		{
-			if ((Object)(object)rigidBody != (Object)null)
-			{
-				return rigidBody.IsSleeping();
-			}
-			return false;
-		}
-	}
-
-	public override TraitFlag Traits => base.Traits | TraitFlag.Food | TraitFlag.Meat;
-
-	public BaseEntity ToEntity => this;
-
-	public Rigidbody Rigidbody => rigidBody;
-
-	public virtual int NumberOfItemsToTransfer
-	{
-		get
-		{
-			int num = 0;
-			ResourceDispenser resourceDispenser = default(ResourceDispenser);
-			if (((Component)this).TryGetComponent<ResourceDispenser>(ref resourceDispenser))
-			{
-				num += resourceDispenser.containedItems.Count;
-			}
-			return num;
-		}
-	}
-
-	public float EndPositionToleranceMultiplier => 2f;
-
-	public override void ResetState()
-	{
-		spawnGroup = null;
-		base.ResetState();
-	}
-
-	public override void ServerInit()
-	{
-		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
-		base.ServerInit();
-		rigidBody = SetupRigidBody();
-		ResetRemovalTime();
-		resourceDispenser = ((Component)this).GetComponent<ResourceDispenser>();
-		SingletonComponent<NpcFoodManager>.Instance.Add(this);
-		birdInterestPointId = BirdInterestPointManager.Add(BirdSpecies.Crow, ((Component)this).transform.position, BirdFlock.corpseinterestpriority);
-	}
-
-	protected override void TransformChanged()
-	{
-		base.TransformChanged();
-		SingletonComponent<NpcFoodManager>.Instance.Move(this);
-	}
-
-	public virtual void ServerInitCorpse(BaseEntity pr, Vector3 posOnDeah, Quaternion rotOnDeath, BasePlayer.PlayerFlags playerFlagsOnDeath, ModelState modelState)
-	{
-		//IL_000d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
-		parentEnt = pr;
-		Vector3 val = LiftAboveTerrain(parentEnt.CenterPoint());
-		((Component)this).transform.SetPositionAndRotation(val, ((Component)parentEnt).transform.rotation);
-		SpawnPointInstance component = ((Component)this).GetComponent<SpawnPointInstance>();
-		if ((Object)(object)component != (Object)null)
-		{
-			spawnGroup = component.parentSpawnPointUser as SpawnGroup;
-		}
-	}
-
-	protected static Vector3 LiftAboveTerrain(Vector3 pos)
-	{
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0046: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
-		if (!Object.op_Implicit((Object)(object)TerrainMeta.TerrainData) || !Object.op_Implicit((Object)(object)TerrainMeta.Collision))
-		{
-			return pos;
-		}
-		float num = TerrainMeta.SampleTerrainMeshHeight(pos) + 0.25f;
-		if (pos.y >= num || num - pos.y > 1f)
-		{
-			return pos;
-		}
-		if (TerrainMeta.Collision.GetIgnore(pos))
-		{
-			return pos;
-		}
-		pos.y = num;
-		return pos;
-	}
-
-	public virtual bool FillHeadData(HeadEntity head)
-	{
-		return false;
-	}
-
-	public virtual bool CanRemove()
-	{
-		return true;
-	}
-
-	public void RemoveCorpse()
-	{
-		if (!CanRemove())
-		{
-			ResetRemovalTime();
-		}
-		else
-		{
-			Kill();
-		}
-	}
-
-	public override void DestroyShared()
-	{
-		base.DestroyShared();
-		if (base.isServer)
-		{
-			SingletonComponent<NpcFoodManager>.Instance.Remove(this);
-			BirdInterestPointManager.Remove(birdInterestPointId);
-		}
-	}
-
-	public void ResetRemovalTime(float dur)
-	{
-		TimeWarning val = TimeWarning.New("ResetRemovalTime", 0);
-		try
-		{
-			if (_removeCorpseCallback == null)
-			{
-				_removeCorpseCallback = RemoveCorpse;
-			}
-			if (((FacepunchBehaviour)this).IsInvoking(_removeCorpseCallback))
-			{
-				((FacepunchBehaviour)this).CancelInvoke(_removeCorpseCallback);
-			}
-			((FacepunchBehaviour)this).Invoke(_removeCorpseCallback, dur);
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-
-	public virtual float GetRemovalTime()
-	{
-		BaseGameMode activeGameMode = BaseGameMode.GetActiveGameMode(serverside: true);
-		if ((Object)(object)activeGameMode != (Object)null)
-		{
-			return activeGameMode.CorpseRemovalTime(this);
-		}
-		return Server.corpsedespawn;
-	}
-
-	public void ResetRemovalTime()
-	{
-		ResetRemovalTime(GetRemovalTime());
-	}
-
-	public override void Save(SaveInfo info)
-	{
-		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
-		base.Save(info);
-		info.msg.corpse = Pool.Get<Corpse>();
-		if (parentEnt.IsValid())
-		{
-			info.msg.corpse.parentID = parentEnt.net.ID;
-		}
-	}
-
-	public void TakeChildren(BaseEntity takeChildrenFrom)
-	{
-		if (takeChildrenFrom.children == null)
-		{
-			return;
-		}
-		TimeWarning val = TimeWarning.New("Corpse.TakeChildren", 0);
-		try
-		{
-			BaseEntity[] array = takeChildrenFrom.children.ToArray();
-			for (int i = 0; i < array.Length; i++)
-			{
-				array[i].SwitchParent(this);
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-
-	public override void ApplyInheritedVelocity(Vector3 velocity)
-	{
-	}
-
-	private Rigidbody SetupRigidBody()
-	{
-		//IL_0176: Unknown result type (might be due to invalid IL or missing references)
-		//IL_017b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_018e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bf: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d5: Unknown result type (might be due to invalid IL or missing references)
-		if (!prefabRagdoll.isValid)
-		{
-			return ((Component)this).GetComponent<Rigidbody>();
-		}
-		if (base.isServer)
-		{
-			GameObject val = base.gameManager.FindPrefab(prefabRagdoll.resourcePath);
-			if ((Object)(object)val == (Object)null)
-			{
-				return null;
-			}
-			Ragdoll component = val.GetComponent<Ragdoll>();
-			if ((Object)(object)component == (Object)null)
-			{
-				return null;
-			}
-			if ((Object)(object)component.primaryBody == (Object)null)
-			{
-				Debug.LogError((object)("[BaseCorpse] ragdoll.primaryBody isn't set!" + ((Object)((Component)component).gameObject).name));
-				return null;
-			}
-			if ((Object)(object)((Component)this).gameObject.GetComponent<Collider>() == (Object)null)
-			{
-				BoxCollider component2 = ((Component)component.primaryBody).GetComponent<BoxCollider>();
-				if ((Object)(object)component2 == (Object)null)
-				{
-					Debug.LogError((object)"Ragdoll has unsupported primary collider (make it supported) ", (Object)(object)component);
-					return null;
-				}
-				BoxCollider obj = ((Component)this).gameObject.AddComponent<BoxCollider>();
-				obj.size = component2.size * 2f;
-				obj.center = component2.center;
-				((Collider)obj).sharedMaterial = ((Collider)component2).sharedMaterial;
-			}
-		}
-		Rigidbody val2 = ((Component)this).GetComponent<Rigidbody>();
-		if ((Object)(object)val2 == (Object)null)
-		{
-			val2 = ((Component)this).gameObject.AddComponent<Rigidbody>();
-			val2.mass = 10f;
-			val2.linearDamping = 0.5f;
-			val2.angularDamping = 0.5f;
-		}
-		val2.useGravity = true;
-		val2.collisionDetectionMode = (CollisionDetectionMode)0;
-		val2.sleepThreshold = Mathf.Max(0.05f, Physics.sleepThreshold);
-		if (base.isServer)
-		{
-			Buoyancy component3 = ((Component)this).GetComponent<Buoyancy>();
-			if ((Object)(object)component3 != (Object)null)
-			{
-				component3.rigidBody = val2;
-			}
-			Vector3 linearVelocity = Vector3Ex.Range(-1f, 1f);
-			linearVelocity.y += 1f;
-			val2.linearVelocity = linearVelocity;
-			val2.collisionDetectionMode = (CollisionDetectionMode)3;
-			val2.angularVelocity = Vector3Ex.Range(-10f, 10f);
-		}
-		return val2;
-	}
-
-	public override void Load(LoadInfo info)
-	{
-		base.Load(info);
-		if (info.msg.corpse != null)
-		{
-			Load(info.msg.corpse);
-		}
-	}
-
-	private void Load(Corpse corpse)
-	{
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-		if (base.isServer)
-		{
-			parentEnt = BaseNetworkable.serverEntities.Find(corpse.parentID) as BaseEntity;
-		}
-		_ = base.isClient;
-	}
-
-	public override void OnAttacked(HitInfo info)
-	{
-		if (!base.isServer)
-		{
-			return;
-		}
-		ResetRemovalTime();
-		if (!blockDamageIfNotGather || !(info.Weapon is BaseMelee baseMelee) || baseMelee.GetGatherInfoFromIndex(ResourceDispenser.GatherType.Flesh).gatherDamage != 0f)
-		{
-			if (Object.op_Implicit((Object)(object)resourceDispenser))
-			{
-				resourceDispenser.DoGather(info, this);
-			}
-			if (!info.DidGather)
-			{
-				base.OnAttacked(info);
-			}
-			if (CorpseIsRagdoll)
-			{
-				PushRagdoll(info);
-			}
-		}
-	}
-
-	protected virtual void PushRagdoll(HitInfo info)
-	{
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
-		List<Rigidbody> list = Pool.Get<List<Rigidbody>>();
-		Vis.Components<Rigidbody>(info.HitPositionWorld, 0.5f, list, 512, (QueryTriggerInteraction)2);
-		PushRigidbodies(list, info.HitPositionWorld, info.attackNormal);
-		Pool.FreeUnmanaged<Rigidbody>(ref list);
-	}
-
-	protected void PushRigidbodies(List<Rigidbody> rbs, Vector3 hitPos, Vector3 hitNormal)
-	{
-		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0058: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005d: Unknown result type (might be due to invalid IL or missing references)
-		foreach (Rigidbody rb in rbs)
-		{
-			float num = Vector3.Distance(hitPos, rb.position);
-			float num2 = 1f - Mathf.InverseLerp(0f, 0.5f, num);
-			if (!(num2 <= 0f))
-			{
-				if (num2 < 0.5f)
-				{
-					num2 = 0.5f;
-				}
-				rb.AddForceAtPosition(hitNormal * 2.5f * num2, hitPos, (ForceMode)1);
-			}
-		}
-	}
-
-	public override string Categorize()
-	{
-		return "corpse";
-	}
-
-	public override void Eat(BaseNpc baseNpc, float timeSpent)
-	{
-		ResetRemovalTime();
-		Hurt(timeSpent * 5f);
-		baseNpc.AddCalories(timeSpent * 2f);
-	}
-
-	public void PrepareForHopper()
-	{
-		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
-		{
-			flagsUpdateScope.Set(Flags.Reserved1, b: true);
-		}
-		Collider val = default(Collider);
-		if (((Component)this).TryGetComponent<Collider>(ref val))
-		{
-			val.enabled = false;
-		}
-	}
-
-	public void HopperCancelled()
-	{
-		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
-		{
-			flagsUpdateScope.Set(Flags.Reserved1, b: false);
-		}
-		Collider val = default(Collider);
-		if (((Component)this).TryGetComponent<Collider>(ref val))
-		{
-			val.enabled = true;
-		}
-	}
-
-	public virtual void TransferAllItemsToContainer(ItemContainer itemContainer, Vector3 fallbackWorldPos)
-	{
-		//IL_005d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
-		ResourceDispenser resourceDispenser = default(ResourceDispenser);
-		if (((Component)this).TryGetComponent<ResourceDispenser>(ref resourceDispenser))
-		{
-			foreach (ItemAmount containedItem in resourceDispenser.containedItems)
-			{
-				if (containedItem.amount >= 1f)
-				{
-					Item item = ItemManager.Create(containedItem.itemDef, (int)containedItem.amount, 0uL, isServerSide: true, 0uL);
-					resourceDispenser.OverrideOwnership(item, null);
-					if (!item.MoveToContainer(itemContainer))
-					{
-						item.Drop(fallbackWorldPos, Vector3.zero, Quaternion.identity);
-					}
-				}
-			}
-		}
-		Kill();
-	}
-
-	public override bool ShouldInheritNetworkGroup()
-	{
-		return false;
-	}
-}
-
-
-public interface IServerFileReceiver
-{
-}
-
-
-using UnityEngine;
-
-public static class BaseEntityEx
-{
-	public static bool IsValidEntityReference<T>(this T obj) where T : class
-	{
-		return (Object)(object)(obj as BaseEntity) != (Object)null;
-	}
-
-	public static bool HasEntityInParents(this BaseEntity ent, BaseEntity toFind)
-	{
-		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0059: Unknown result type (might be due to invalid IL or missing references)
-		if ((Object)(object)ent == (Object)null || (Object)(object)toFind == (Object)null)
-		{
-			return false;
-		}
-		if (ent == toFind)
-		{
-			return true;
-		}
-		NetworkableId otherID = ((toFind.net != null) ? toFind.net.ID : NetworkableId.EmptyId);
-		if (((NetworkableId)(ref otherID)).IsValid)
-		{
-			if (ent.EqualNetID(otherID))
-			{
-				return true;
-			}
-			BaseEntity parentEntity = ent.GetParentEntity();
-			while ((Object)(object)parentEntity != (Object)null)
-			{
-				if (parentEntity == toFind || parentEntity.EqualNetID(otherID))
-				{
-					return true;
-				}
-				parentEntity = parentEntity.GetParentEntity();
-			}
-			return false;
-		}
-		BaseEntity parentEntity2 = ent.GetParentEntity();
-		while ((Object)(object)parentEntity2 != (Object)null)
-		{
-			if (parentEntity2 == toFind)
-			{
-				return true;
-			}
-			parentEntity2 = parentEntity2.GetParentEntity();
-		}
-		return false;
-	}
-
-	public static bool HasColorData(this BaseEntity entity)
-	{
-		return EntityColorSwapLookup.instance.EntityHasColorData(entity);
-	}
-
-	public static bool TryGetColorDataset(this BaseEntity entity, out EntityColorSwapLookup.ColorDataset colorDataset)
-	{
-		return EntityColorSwapLookup.instance.TryGetEntityColorDataset(entity, out colorDataset);
-	}
-}
-
-
-public enum GiveItemOptions
-{
-	None,
-	BackpackOverflow
-}
-
-
-using UnityEngine;
-
-public class EntityParentSettings : MonoBehaviour
-{
-	public bool DetatchChildrenAfterSpawn;
-
-	public bool SkipDisableCollisionInEditor;
-
-	public bool TriggerPostMapEntitySpawn;
-
-	public void TryDetachChildren(BaseEntity entity)
-	{
-		if (!DetatchChildrenAfterSpawn)
-		{
-			return;
-		}
-		BaseEntity[] array = entity.children.ToArray();
-		foreach (BaseEntity baseEntity in array)
-		{
-			baseEntity.SetParent(null, worldPositionStays: true);
-			if (TriggerPostMapEntitySpawn)
-			{
-				baseEntity.PostMapEntitySpawn();
-			}
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public abstract class ArrowWeapon : BaseProjectile
-{
-	[Tooltip("Object holding the arrow, shown and hidden as one by the animation events")]
-	public GameObject arrowRoot;
-
-	[Tooltip("Arrow renderers that live outside arrowRoot")]
-	public Renderer[] extraArrowRenderers;
-
-	public override bool ForceSendMagazine(SaveInfo saveInfo)
-	{
-		return true;
-	}
 }
 
 
