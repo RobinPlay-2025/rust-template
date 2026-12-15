@@ -318,6 +318,43 @@ public class BufferList<T> : IEnumerable<T>, IEnumerable
 
 
 using System;
+using System.Collections;
+using System.Collections.Generic;
+
+public struct Enumerator : IEnumerator<T>, IEnumerator, IDisposable
+{
+	private readonly BufferList<T> list;
+
+	private int index;
+
+	public T Current => list[index];
+
+	object IEnumerator.Current => Current;
+
+	public Enumerator(BufferList<T> list)
+	{
+		this.list = list;
+		index = -1;
+	}
+
+	public bool MoveNext()
+	{
+		index++;
+		return index < list.Count;
+	}
+
+	public void Reset()
+	{
+		index = -1;
+	}
+
+	public void Dispose()
+	{
+	}
+}
+
+
+using System;
 
 public class Deque<T>
 {
@@ -568,6 +605,41 @@ public class ImmutableStack<T> : IImmutableStack<T>, IEnumerable<T>, IEnumerable
 			yield return stack.Peek();
 			stack = stack.Pop();
 		}
+	}
+
+	IEnumerator IEnumerable.GetEnumerator()
+	{
+		return GetEnumerator();
+	}
+}
+
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+private sealed class EmptyStack : IImmutableStack<T>, IEnumerable<T>, IEnumerable
+{
+	public int Count => 0;
+
+	public IImmutableStack<T> Push(T value)
+	{
+		return new ImmutableStack<T>(value, this);
+	}
+
+	public IImmutableStack<T> Pop()
+	{
+		throw new InvalidOperationException("The stack is empty.");
+	}
+
+	public T Peek()
+	{
+		throw new InvalidOperationException("The stack is empty.");
+	}
+
+	public IEnumerator<T> GetEnumerator()
+	{
+		yield break;
 	}
 
 	IEnumerator IEnumerable.GetEnumerator()
@@ -1199,6 +1271,43 @@ public class ListHashSet<T> : IEnumerable<T>, IEnumerable, IList<T>, ICollection
 }
 
 
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+public struct Enumerator : IEnumerator<T>, IEnumerator, IDisposable
+{
+	private readonly BufferList<T> list;
+
+	private int index;
+
+	public T Current => list[index];
+
+	object IEnumerator.Current => Current;
+
+	public Enumerator(ListHashSet<T> set)
+	{
+		list = set.vals;
+		index = -1;
+	}
+
+	public bool MoveNext()
+	{
+		index++;
+		return index < list.Count;
+	}
+
+	public void Reset()
+	{
+		index = -1;
+	}
+
+	public void Dispose()
+	{
+	}
+}
+
+
 public class MinQueue
 {
 	private Deque<int> data;
@@ -1552,6 +1661,44 @@ public class SpanningTree<T>
 
 
 using System.Collections.Generic;
+
+private class Node
+{
+	public List<Edge> edges;
+
+	public bool connected;
+
+	public Node()
+	{
+		edges = new List<Edge>();
+		connected = false;
+	}
+}
+
+
+private class Edge : IMinHeapNode<Edge>
+{
+	public Node source;
+
+	public Node target;
+
+	public T value;
+
+	public int order { get; private set; }
+
+	public Edge child { get; set; }
+
+	public Edge(Node source, Node target, int order, T value)
+	{
+		this.source = source;
+		this.target = target;
+		this.order = order;
+		this.value = value;
+	}
+}
+
+
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -1739,6 +1886,23 @@ public static class GenericsUtil
 		T val = a;
 		a = b;
 		b = val;
+	}
+}
+
+
+using System;
+
+private static class CastImpl<TSrc, TDst>
+{
+	[ThreadStatic]
+	public static TSrc Value;
+
+	static CastImpl()
+	{
+		if (typeof(TSrc) != typeof(TDst))
+		{
+			throw new InvalidCastException();
+		}
 	}
 }
 
@@ -2972,6 +3136,42 @@ public class Grid<T>
 			return true;
 		}
 		return false;
+	}
+}
+
+
+using System;
+using System.Collections.Generic;
+
+internal class Node
+{
+	public HashSet<T> Contents = new HashSet<T>();
+
+	public int Changes;
+
+	public event Action OnNodeContentsChanged;
+
+	public void Add(T obj)
+	{
+		Contents.Add(obj);
+		Changes++;
+		this.OnNodeContentsChanged?.Invoke();
+	}
+
+	public bool Remove(T obj)
+	{
+		bool num = Contents.Remove(obj);
+		if (num)
+		{
+			Changes++;
+			Action action = this.OnNodeContentsChanged;
+			if (action == null)
+			{
+				return num;
+			}
+			action();
+		}
+		return num;
 	}
 }
 
@@ -4887,6 +5087,11 @@ public static class Pool
 		FreeInternal(ref obj);
 	}
 
+	public static void Free<T>(T obj) where T : class, IPooled, new()
+	{
+		Free(ref obj);
+	}
+
 	public static void Free<T>(ref List<T> obj, bool freeElements = false) where T : class, IPooled, new()
 	{
 		if (obj == null)
@@ -5192,6 +5397,380 @@ public static class Pool
 	{
 		return CultureInfo.InvariantCulture.CompareInfo.IndexOf(haystack, needle, options) >= 0;
 	}
+}
+
+
+public interface IPooled
+{
+	void EnterPool();
+
+	void LeavePool();
+}
+
+
+using System;
+using System.Diagnostics;
+
+public interface IPoolCollection
+{
+	long ItemsCapacity { get; }
+
+	long ItemsInStack { get; }
+
+	long ItemsInUse { get; }
+
+	long ItemsCreated { get; }
+
+	long ItemsTaken { get; }
+
+	long ItemsSpilled { get; }
+
+	long MaxItemsInUse { get; }
+
+	void Reset();
+
+	void ResetMaxUsageCounter();
+
+	void Add(object obj);
+
+	void StartTracking();
+
+	void StopTracking(Func<object, bool, StackTrace, bool> leakCallback);
+}
+
+
+public class ThreadToken
+{
+	public int ThreadId;
+}
+
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+using UnityEngine;
+
+public class PoolCollection<T> : IPoolCollection where T : class, new()
+{
+	private struct Cell
+	{
+		public CacheLine<long> SafeAndEpoch;
+
+		public CacheLine<object> Item;
+	}
+
+	private CacheLine<Cell[]> _cells;
+
+	private CacheLine<long> _head;
+
+	private CacheLine<long> _tail;
+
+	protected CacheLine<long> _added;
+
+	protected CacheLine<long> _removed;
+
+	protected CacheLine<long> _itemsInUse;
+
+	protected CacheLine<long> _itemsCreated;
+
+	protected CacheLine<long> _itemsTaken;
+
+	protected CacheLine<long> _itemsSpilled;
+
+	protected CacheLine<long> _maxItemsInUse;
+
+	private bool _isTracking;
+
+	private ConcurrentDictionary<T, long> _objectCounters = new ConcurrentDictionary<T, long>();
+
+	private ConcurrentDictionary<(T, long), StackTrace> _objectTraces = new ConcurrentDictionary<(T, long), StackTrace>();
+
+	private readonly Func<T, long, long> AddCounterCallback;
+
+	private readonly Func<T, long, long> TakeCounterCallback;
+
+	private const int MaxAttempts = 1000;
+
+	public long ItemsCapacity { get; protected set; }
+
+	public long ItemsInStack => Volatile.Read(in _added.Value) - Volatile.Read(in _removed.Value);
+
+	public long ItemsInUse => _itemsInUse.Value;
+
+	public long ItemsCreated => _itemsCreated.Value;
+
+	public long ItemsTaken => _itemsTaken.Value;
+
+	public long ItemsSpilled => _itemsSpilled.Value;
+
+	public long MaxItemsInUse => _maxItemsInUse.Value;
+
+	public PoolCollection()
+	{
+		Resize(512);
+		AddCounterCallback = delegate(T obj, long oldVal)
+		{
+			if ((oldVal & 1) == 1)
+			{
+				_objectTraces.TryGetValue((obj, oldVal), out var value);
+				Debug.LogError((object)$"Double free of an object! Previous callstack:\n{value}");
+				oldVal++;
+			}
+			return (oldVal & 0xFFFFFFFEu) + 1;
+		};
+		TakeCounterCallback = (T _, long oldVal) => (oldVal & 0xFFFFFFFEu) + 2;
+	}
+
+	public void Reset()
+	{
+		Resize((int)ItemsCapacity);
+	}
+
+	public void ResetMaxUsageCounter()
+	{
+		_maxItemsInUse = _itemsInUse;
+	}
+
+	public void Resize(int size)
+	{
+		int processorCount = Environment.ProcessorCount;
+		_cells.Value = new Cell[size + processorCount * 2];
+		_head.Value = (_tail.Value = _cells.Value.Length);
+		ItemsCapacity = size;
+		_itemsInUse.Value = 0L;
+		_itemsCreated.Value = 0L;
+		_itemsTaken.Value = 0L;
+		_itemsSpilled.Value = 0L;
+		_maxItemsInUse.Value = 0L;
+		_added.Value = 0L;
+		_removed.Value = 0L;
+		_objectCounters.Clear();
+		_objectTraces.Clear();
+	}
+
+	private bool TryAdd(T obj)
+	{
+		ThreadToken tlsToken = TlsToken;
+		Cell[] value = _cells.Value;
+		int num = value.Length;
+		for (int i = 0; i < 1000; i++)
+		{
+			if (ItemsInStack >= ItemsCapacity)
+			{
+				break;
+			}
+			long num2;
+			do
+			{
+				num2 = Interlocked.Increment(ref _tail.Value) - 1;
+				long num3 = num2 / num;
+				int num4 = (int)(num2 % num);
+				ref Cell reference = ref value[num4];
+				long num5 = Volatile.Read(in reference.SafeAndEpoch.Value);
+				bool flag = (num5 & long.MinValue) != 0;
+				long num6 = num5 & 0x7FFFFFFFFFFFFFFFL;
+				object obj2 = Volatile.Read(in reference.Item.Value);
+				if ((obj2 == null || obj2 is ThreadToken) && num6 < num3 && (flag || Volatile.Read(in _head.Value) <= num2) && Interlocked.CompareExchange(ref reference.Item.Value, tlsToken, obj2) == obj2)
+				{
+					long value2 = num3 | long.MinValue;
+					if (Interlocked.CompareExchange(ref reference.SafeAndEpoch.Value, value2, num5) != num5)
+					{
+						Interlocked.CompareExchange(ref reference.Item.Value, null, tlsToken);
+					}
+					else if (Interlocked.CompareExchange(ref reference.Item.Value, obj, tlsToken) == tlsToken)
+					{
+						Interlocked.Increment(ref _added.Value);
+						return true;
+					}
+				}
+			}
+			while (num2 - Volatile.Read(in _head.Value) < num);
+		}
+		return false;
+	}
+
+	private bool TryTake(out T obj)
+	{
+		Cell[] value = _cells.Value;
+		int num = value.Length;
+		for (int i = 0; i < 1000; i++)
+		{
+			if (ItemsInStack <= 0)
+			{
+				break;
+			}
+			long num2;
+			do
+			{
+				num2 = Interlocked.Increment(ref _head.Value) - 1;
+				long num3 = num2 / num;
+				int num4 = (int)(num2 % num);
+				while (true)
+				{
+					ref Cell reference = ref value[num4];
+					long num5 = Volatile.Read(in reference.SafeAndEpoch.Value);
+					bool flag = (num5 & long.MinValue) != 0;
+					long num6 = num5 & 0x7FFFFFFFFFFFFFFFL;
+					object obj2 = Volatile.Read(in reference.Item.Value);
+					if (num5 != Volatile.Read(in reference.SafeAndEpoch.Value))
+					{
+						continue;
+					}
+					if (num6 == num3 && obj2 != null && !(obj2 is ThreadToken))
+					{
+						Volatile.Write(ref reference.Item.Value, null);
+						obj = obj2 as T;
+						Interlocked.Increment(ref _removed.Value);
+						return true;
+					}
+					if (num6 <= num3 && (obj2 == null || obj2 is ThreadToken))
+					{
+						if (!(obj2 is ThreadToken) || Interlocked.CompareExchange(ref reference.Item.Value, null, obj2) == obj2)
+						{
+							long value2 = num3 | (flag ? long.MinValue : 0);
+							if (Interlocked.CompareExchange(ref reference.SafeAndEpoch.Value, value2, num5) == num5)
+							{
+								break;
+							}
+						}
+						continue;
+					}
+					if (num6 >= num3 || obj2 == null || obj2 is ThreadToken)
+					{
+						break;
+					}
+					long value3 = num6;
+					if (Interlocked.CompareExchange(ref reference.SafeAndEpoch.Value, value3, num5) == num5)
+					{
+						break;
+					}
+				}
+			}
+			while (Volatile.Read(in _tail.Value) > num2 + 1);
+		}
+		obj = null;
+		return false;
+	}
+
+	public void Add(T obj)
+	{
+		if (obj is IPooled pooled)
+		{
+			pooled.EnterPool();
+		}
+		Interlocked.Decrement(ref _itemsInUse.Value);
+		if (_isTracking)
+		{
+			RecordAdd(obj);
+		}
+		if (!TryAdd(obj))
+		{
+			Interlocked.Increment(ref _itemsSpilled.Value);
+		}
+	}
+
+	public T Take()
+	{
+		long num = Interlocked.Increment(ref _itemsInUse.Value);
+		long num2;
+		do
+		{
+			num2 = Interlocked.Read(in _maxItemsInUse.Value);
+		}
+		while (num >= num2 && Interlocked.CompareExchange(ref _maxItemsInUse.Value, num, num2) != num2);
+		T obj = null;
+		if (TryTake(out obj))
+		{
+			Interlocked.Increment(ref _itemsTaken.Value);
+		}
+		else
+		{
+			obj = new T();
+			Interlocked.Increment(ref _itemsCreated.Value);
+		}
+		if (_isTracking)
+		{
+			RecordTake(obj);
+		}
+		if (obj is IPooled pooled)
+		{
+			pooled.LeavePool();
+		}
+		return obj;
+	}
+
+	public void Fill()
+	{
+		long num = ItemsCapacity - ItemsInStack;
+		for (int i = 0; i < num; i++)
+		{
+			Add(new T());
+			_itemsInUse.Value++;
+		}
+	}
+
+	private void RecordAdd(T obj)
+	{
+		long item = _objectCounters.AddOrUpdate(obj, 1L, AddCounterCallback);
+		Debug.Assert(_objectTraces.TryAdd((obj, item), new StackTrace(3)), "Failed to record add to pool stack trace!");
+	}
+
+	private void RecordTake(T obj)
+	{
+		long item = _objectCounters.AddOrUpdate(obj, 0L, TakeCounterCallback);
+		Debug.Assert(_objectTraces.TryAdd((obj, item), new StackTrace(3)), "Failed to record take from pool stack trace!");
+	}
+
+	void IPoolCollection.Add(object obj)
+	{
+		Add((T)obj);
+	}
+
+	void IPoolCollection.Reset()
+	{
+		Resize((int)ItemsCapacity);
+	}
+
+	void IPoolCollection.ResetMaxUsageCounter()
+	{
+		_maxItemsInUse.Value = 0L;
+	}
+
+	void IPoolCollection.StartTracking()
+	{
+		_isTracking = true;
+	}
+
+	void IPoolCollection.StopTracking(Func<object, bool, StackTrace, bool> leakCallback)
+	{
+		_isTracking = false;
+		foreach (KeyValuePair<(T, long), StackTrace> objectTrace in _objectTraces)
+		{
+			objectTrace.Deconstruct(out var key, out var value);
+			(T, long) tuple = key;
+			T item = tuple.Item1;
+			long item2 = tuple.Item2;
+			StackTrace arg = value;
+			bool flag = (item2 & 1) == 0;
+			long item3 = (flag ? (item2 + 1) : (item2 - 1));
+			if (!_objectTraces.ContainsKey((item, item3)) && !leakCallback(item, !flag, arg))
+			{
+				break;
+			}
+		}
+		_objectCounters.Clear();
+		_objectTraces.Clear();
+	}
+}
+
+
+private struct Cell
+{
+	public CacheLine<long> SafeAndEpoch;
+
+	public CacheLine<object> Item;
 }
 
 
@@ -5714,6 +6293,59 @@ public readonly struct StringView
 			num--;
 		}
 		return Substring(i - _start, num + 1 - i);
+	}
+}
+
+
+using System.Collections.Generic;
+
+public class ComparerIgnoreCase : EqualityComparer<StringView>
+{
+	public static ComparerIgnoreCase Instance = new ComparerIgnoreCase();
+
+	public override bool Equals(StringView x, StringView y)
+	{
+		if (x.Length != y.Length)
+		{
+			return false;
+		}
+		for (int i = 0; i != x.Length; i++)
+		{
+			char c = x._source[x._start + i];
+			char c2 = y._source[y._start + i];
+			if (c != c2 && ((c | 0x20) != (c2 | 0x20) || (uint)((c | 0x20) - 97) > 25u))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	public override int GetHashCode(StringView obj)
+	{
+		int num = 5381;
+		int num2 = num;
+		int start = obj._start;
+		while (start != obj._end)
+		{
+			int num3 = obj._source[start++];
+			if ((uint)((num3 | 0x20) - 97) <= 25u)
+			{
+				num3 |= 0x20;
+			}
+			num = ((num << 5) + num) ^ num3;
+			if (start == obj._end)
+			{
+				break;
+			}
+			num3 = obj._source[start++];
+			if ((uint)((num3 | 0x20) - 97) <= 25u)
+			{
+				num3 |= 0x20;
+			}
+			num2 = ((num2 << 5) + num2) ^ num3;
+		}
+		return num + num2 * 1566083941;
 	}
 }
 
@@ -6652,6 +7284,31 @@ public static class StringExtensions
 }
 
 
+private struct SplitState
+{
+	public enum SeparatorType : byte
+	{
+		Space,
+		SingleQuote,
+		DoubleQuote
+	}
+
+	public SeparatorType Separator;
+
+	public int Pos;
+
+	public int Length;
+}
+
+
+public enum SeparatorType : byte
+{
+	Space,
+	SingleQuote,
+	DoubleQuote
+}
+
+
 using System.Security.Cryptography;
 using System.Text;
 
@@ -6672,658 +7329,6 @@ public class Md5
 		}
 		return stringBuilder.ToString();
 	}
-}
-
-
-using System;
-using System.Collections;
-using System.Collections.Generic;
-
-public struct Enumerator : IEnumerator<T>, IEnumerator, IDisposable
-{
-	private readonly BufferList<T> list;
-
-	private int index;
-
-	public T Current => list[index];
-
-	object IEnumerator.Current => Current;
-
-	public Enumerator(BufferList<T> list)
-	{
-		this.list = list;
-		index = -1;
-	}
-
-	public bool MoveNext()
-	{
-		index++;
-		return index < list.Count;
-	}
-
-	public void Reset()
-	{
-		index = -1;
-	}
-
-	public void Dispose()
-	{
-	}
-}
-
-
-using System;
-using System.Collections;
-using System.Collections.Generic;
-
-private sealed class EmptyStack : IImmutableStack<T>, IEnumerable<T>, IEnumerable
-{
-	public int Count => 0;
-
-	public IImmutableStack<T> Push(T value)
-	{
-		return new ImmutableStack<T>(value, this);
-	}
-
-	public IImmutableStack<T> Pop()
-	{
-		throw new InvalidOperationException("The stack is empty.");
-	}
-
-	public T Peek()
-	{
-		throw new InvalidOperationException("The stack is empty.");
-	}
-
-	public IEnumerator<T> GetEnumerator()
-	{
-		yield break;
-	}
-
-	IEnumerator IEnumerable.GetEnumerator()
-	{
-		return GetEnumerator();
-	}
-}
-
-
-using System;
-using System.Collections;
-using System.Collections.Generic;
-
-public struct Enumerator : IEnumerator<T>, IEnumerator, IDisposable
-{
-	private readonly BufferList<T> list;
-
-	private int index;
-
-	public T Current => list[index];
-
-	object IEnumerator.Current => Current;
-
-	public Enumerator(ListHashSet<T> set)
-	{
-		list = set.vals;
-		index = -1;
-	}
-
-	public bool MoveNext()
-	{
-		index++;
-		return index < list.Count;
-	}
-
-	public void Reset()
-	{
-		index = -1;
-	}
-
-	public void Dispose()
-	{
-	}
-}
-
-
-using System.Collections.Generic;
-
-private class Node
-{
-	public List<Edge> edges;
-
-	public bool connected;
-
-	public Node()
-	{
-		edges = new List<Edge>();
-		connected = false;
-	}
-}
-
-
-private class Edge : IMinHeapNode<Edge>
-{
-	public Node source;
-
-	public Node target;
-
-	public T value;
-
-	public int order { get; private set; }
-
-	public Edge child { get; set; }
-
-	public Edge(Node source, Node target, int order, T value)
-	{
-		this.source = source;
-		this.target = target;
-		this.order = order;
-		this.value = value;
-	}
-}
-
-
-using System;
-
-private static class CastImpl<TSrc, TDst>
-{
-	[ThreadStatic]
-	public static TSrc Value;
-
-	static CastImpl()
-	{
-		if (typeof(TSrc) != typeof(TDst))
-		{
-			throw new InvalidCastException();
-		}
-	}
-}
-
-
-using System;
-using System.Collections.Generic;
-
-internal class Node
-{
-	public HashSet<T> Contents = new HashSet<T>();
-
-	public int Changes;
-
-	public event Action OnNodeContentsChanged;
-
-	public void Add(T obj)
-	{
-		Contents.Add(obj);
-		Changes++;
-		this.OnNodeContentsChanged?.Invoke();
-	}
-
-	public bool Remove(T obj)
-	{
-		bool num = Contents.Remove(obj);
-		if (num)
-		{
-			Changes++;
-			Action action = this.OnNodeContentsChanged;
-			if (action == null)
-			{
-				return num;
-			}
-			action();
-		}
-		return num;
-	}
-}
-
-
-public interface IPooled
-{
-	void EnterPool();
-
-	void LeavePool();
-}
-
-
-using System;
-using System.Diagnostics;
-
-public interface IPoolCollection
-{
-	long ItemsCapacity { get; }
-
-	long ItemsInStack { get; }
-
-	long ItemsInUse { get; }
-
-	long ItemsCreated { get; }
-
-	long ItemsTaken { get; }
-
-	long ItemsSpilled { get; }
-
-	long MaxItemsInUse { get; }
-
-	void Reset();
-
-	void ResetMaxUsageCounter();
-
-	void Add(object obj);
-
-	void StartTracking();
-
-	void StopTracking(Func<object, bool, StackTrace, bool> leakCallback);
-}
-
-
-public class ThreadToken
-{
-	public int ThreadId;
-}
-
-
-using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Threading;
-using UnityEngine;
-
-public class PoolCollection<T> : IPoolCollection where T : class, new()
-{
-	private struct Cell
-	{
-		public CacheLine<long> SafeAndEpoch;
-
-		public CacheLine<object> Item;
-	}
-
-	private CacheLine<Cell[]> _cells;
-
-	private CacheLine<long> _head;
-
-	private CacheLine<long> _tail;
-
-	protected CacheLine<long> _added;
-
-	protected CacheLine<long> _removed;
-
-	protected CacheLine<long> _itemsInUse;
-
-	protected CacheLine<long> _itemsCreated;
-
-	protected CacheLine<long> _itemsTaken;
-
-	protected CacheLine<long> _itemsSpilled;
-
-	protected CacheLine<long> _maxItemsInUse;
-
-	private bool _isTracking;
-
-	private ConcurrentDictionary<T, long> _objectCounters = new ConcurrentDictionary<T, long>();
-
-	private ConcurrentDictionary<(T, long), StackTrace> _objectTraces = new ConcurrentDictionary<(T, long), StackTrace>();
-
-	private readonly Func<T, long, long> AddCounterCallback;
-
-	private readonly Func<T, long, long> TakeCounterCallback;
-
-	private const int MaxAttempts = 1000;
-
-	public long ItemsCapacity { get; protected set; }
-
-	public long ItemsInStack => Volatile.Read(in _added.Value) - Volatile.Read(in _removed.Value);
-
-	public long ItemsInUse => _itemsInUse.Value;
-
-	public long ItemsCreated => _itemsCreated.Value;
-
-	public long ItemsTaken => _itemsTaken.Value;
-
-	public long ItemsSpilled => _itemsSpilled.Value;
-
-	public long MaxItemsInUse => _maxItemsInUse.Value;
-
-	public PoolCollection()
-	{
-		Resize(512);
-		AddCounterCallback = delegate(T obj, long oldVal)
-		{
-			if ((oldVal & 1) == 1)
-			{
-				_objectTraces.TryGetValue((obj, oldVal), out var value);
-				Debug.LogError((object)$"Double free of an object! Previous callstack:\n{value}");
-				oldVal++;
-			}
-			return (oldVal & 0xFFFFFFFEu) + 1;
-		};
-		TakeCounterCallback = (T _, long oldVal) => (oldVal & 0xFFFFFFFEu) + 2;
-	}
-
-	public void Reset()
-	{
-		Resize((int)ItemsCapacity);
-	}
-
-	public void ResetMaxUsageCounter()
-	{
-		_maxItemsInUse = _itemsInUse;
-	}
-
-	public void Resize(int size)
-	{
-		int processorCount = Environment.ProcessorCount;
-		_cells.Value = new Cell[size + processorCount * 2];
-		_head.Value = (_tail.Value = _cells.Value.Length);
-		ItemsCapacity = size;
-		_itemsInUse.Value = 0L;
-		_itemsCreated.Value = 0L;
-		_itemsTaken.Value = 0L;
-		_itemsSpilled.Value = 0L;
-		_maxItemsInUse.Value = 0L;
-		_added.Value = 0L;
-		_removed.Value = 0L;
-		_objectCounters.Clear();
-		_objectTraces.Clear();
-	}
-
-	private bool TryAdd(T obj)
-	{
-		ThreadToken tlsToken = TlsToken;
-		Cell[] value = _cells.Value;
-		int num = value.Length;
-		for (int i = 0; i < 1000; i++)
-		{
-			if (ItemsInStack >= ItemsCapacity)
-			{
-				break;
-			}
-			long num2;
-			do
-			{
-				num2 = Interlocked.Increment(ref _tail.Value) - 1;
-				long num3 = num2 / num;
-				int num4 = (int)(num2 % num);
-				ref Cell reference = ref value[num4];
-				long num5 = Volatile.Read(in reference.SafeAndEpoch.Value);
-				bool flag = (num5 & long.MinValue) != 0;
-				long num6 = num5 & 0x7FFFFFFFFFFFFFFFL;
-				object obj2 = Volatile.Read(in reference.Item.Value);
-				if ((obj2 == null || obj2 is ThreadToken) && num6 < num3 && (flag || Volatile.Read(in _head.Value) <= num2) && Interlocked.CompareExchange(ref reference.Item.Value, tlsToken, obj2) == obj2)
-				{
-					long value2 = num3 | long.MinValue;
-					if (Interlocked.CompareExchange(ref reference.SafeAndEpoch.Value, value2, num5) != num5)
-					{
-						Interlocked.CompareExchange(ref reference.Item.Value, null, tlsToken);
-					}
-					else if (Interlocked.CompareExchange(ref reference.Item.Value, obj, tlsToken) == tlsToken)
-					{
-						Interlocked.Increment(ref _added.Value);
-						return true;
-					}
-				}
-			}
-			while (num2 - Volatile.Read(in _head.Value) < num);
-		}
-		return false;
-	}
-
-	private bool TryTake(out T obj)
-	{
-		Cell[] value = _cells.Value;
-		int num = value.Length;
-		for (int i = 0; i < 1000; i++)
-		{
-			if (ItemsInStack <= 0)
-			{
-				break;
-			}
-			long num2;
-			do
-			{
-				num2 = Interlocked.Increment(ref _head.Value) - 1;
-				long num3 = num2 / num;
-				int num4 = (int)(num2 % num);
-				while (true)
-				{
-					ref Cell reference = ref value[num4];
-					long num5 = Volatile.Read(in reference.SafeAndEpoch.Value);
-					bool flag = (num5 & long.MinValue) != 0;
-					long num6 = num5 & 0x7FFFFFFFFFFFFFFFL;
-					object obj2 = Volatile.Read(in reference.Item.Value);
-					if (num5 != Volatile.Read(in reference.SafeAndEpoch.Value))
-					{
-						continue;
-					}
-					if (num6 == num3 && obj2 != null && !(obj2 is ThreadToken))
-					{
-						Volatile.Write(ref reference.Item.Value, null);
-						obj = obj2 as T;
-						Interlocked.Increment(ref _removed.Value);
-						return true;
-					}
-					if (num6 <= num3 && (obj2 == null || obj2 is ThreadToken))
-					{
-						if (!(obj2 is ThreadToken) || Interlocked.CompareExchange(ref reference.Item.Value, null, obj2) == obj2)
-						{
-							long value2 = num3 | (flag ? long.MinValue : 0);
-							if (Interlocked.CompareExchange(ref reference.SafeAndEpoch.Value, value2, num5) == num5)
-							{
-								break;
-							}
-						}
-						continue;
-					}
-					if (num6 >= num3 || obj2 == null || obj2 is ThreadToken)
-					{
-						break;
-					}
-					long value3 = num6;
-					if (Interlocked.CompareExchange(ref reference.SafeAndEpoch.Value, value3, num5) == num5)
-					{
-						break;
-					}
-				}
-			}
-			while (Volatile.Read(in _tail.Value) > num2 + 1);
-		}
-		obj = null;
-		return false;
-	}
-
-	public void Add(T obj)
-	{
-		if (obj is IPooled pooled)
-		{
-			pooled.EnterPool();
-		}
-		Interlocked.Decrement(ref _itemsInUse.Value);
-		if (_isTracking)
-		{
-			RecordAdd(obj);
-		}
-		if (!TryAdd(obj))
-		{
-			Interlocked.Increment(ref _itemsSpilled.Value);
-		}
-	}
-
-	public T Take()
-	{
-		long num = Interlocked.Increment(ref _itemsInUse.Value);
-		long num2;
-		do
-		{
-			num2 = Interlocked.Read(in _maxItemsInUse.Value);
-		}
-		while (num >= num2 && Interlocked.CompareExchange(ref _maxItemsInUse.Value, num, num2) != num2);
-		T obj = null;
-		if (TryTake(out obj))
-		{
-			Interlocked.Increment(ref _itemsTaken.Value);
-		}
-		else
-		{
-			obj = new T();
-			Interlocked.Increment(ref _itemsCreated.Value);
-		}
-		if (_isTracking)
-		{
-			RecordTake(obj);
-		}
-		if (obj is IPooled pooled)
-		{
-			pooled.LeavePool();
-		}
-		return obj;
-	}
-
-	public void Fill()
-	{
-		long num = ItemsCapacity - ItemsInStack;
-		for (int i = 0; i < num; i++)
-		{
-			Add(new T());
-			_itemsInUse.Value++;
-		}
-	}
-
-	private void RecordAdd(T obj)
-	{
-		long item = _objectCounters.AddOrUpdate(obj, 1L, AddCounterCallback);
-		Debug.Assert(_objectTraces.TryAdd((obj, item), new StackTrace(3)), "Failed to record add to pool stack trace!");
-	}
-
-	private void RecordTake(T obj)
-	{
-		long item = _objectCounters.AddOrUpdate(obj, 0L, TakeCounterCallback);
-		Debug.Assert(_objectTraces.TryAdd((obj, item), new StackTrace(3)), "Failed to record take from pool stack trace!");
-	}
-
-	void IPoolCollection.Add(object obj)
-	{
-		Add((T)obj);
-	}
-
-	void IPoolCollection.Reset()
-	{
-		Resize((int)ItemsCapacity);
-	}
-
-	void IPoolCollection.ResetMaxUsageCounter()
-	{
-		_maxItemsInUse.Value = 0L;
-	}
-
-	void IPoolCollection.StartTracking()
-	{
-		_isTracking = true;
-	}
-
-	void IPoolCollection.StopTracking(Func<object, bool, StackTrace, bool> leakCallback)
-	{
-		_isTracking = false;
-		foreach (KeyValuePair<(T, long), StackTrace> objectTrace in _objectTraces)
-		{
-			objectTrace.Deconstruct(out var key, out var value);
-			(T, long) tuple = key;
-			T item = tuple.Item1;
-			long item2 = tuple.Item2;
-			StackTrace arg = value;
-			bool flag = (item2 & 1) == 0;
-			long item3 = (flag ? (item2 + 1) : (item2 - 1));
-			if (!_objectTraces.ContainsKey((item, item3)) && !leakCallback(item, !flag, arg))
-			{
-				break;
-			}
-		}
-		_objectCounters.Clear();
-		_objectTraces.Clear();
-	}
-}
-
-
-using System.Collections.Generic;
-
-public class ComparerIgnoreCase : EqualityComparer<StringView>
-{
-	public static ComparerIgnoreCase Instance = new ComparerIgnoreCase();
-
-	public override bool Equals(StringView x, StringView y)
-	{
-		if (x.Length != y.Length)
-		{
-			return false;
-		}
-		for (int i = 0; i != x.Length; i++)
-		{
-			char c = x._source[x._start + i];
-			char c2 = y._source[y._start + i];
-			if (c != c2 && ((c | 0x20) != (c2 | 0x20) || (uint)((c | 0x20) - 97) > 25u))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
-	public override int GetHashCode(StringView obj)
-	{
-		int num = 5381;
-		int num2 = num;
-		int start = obj._start;
-		while (start != obj._end)
-		{
-			int num3 = obj._source[start++];
-			if ((uint)((num3 | 0x20) - 97) <= 25u)
-			{
-				num3 |= 0x20;
-			}
-			num = ((num << 5) + num) ^ num3;
-			if (start == obj._end)
-			{
-				break;
-			}
-			num3 = obj._source[start++];
-			if ((uint)((num3 | 0x20) - 97) <= 25u)
-			{
-				num3 |= 0x20;
-			}
-			num2 = ((num2 << 5) + num2) ^ num3;
-		}
-		return num + num2 * 1566083941;
-	}
-}
-
-
-private struct SplitState
-{
-	public enum SeparatorType : byte
-	{
-		Space,
-		SingleQuote,
-		DoubleQuote
-	}
-
-	public SeparatorType Separator;
-
-	public int Pos;
-
-	public int Length;
-}
-
-
-private struct Cell
-{
-	public CacheLine<long> SafeAndEpoch;
-
-	public CacheLine<object> Item;
-}
-
-
-public enum SeparatorType : byte
-{
-	Space,
-	SingleQuote,
-	DoubleQuote
 }
 
 

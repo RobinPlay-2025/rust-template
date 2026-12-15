@@ -1537,8 +1537,7 @@ public class BoomBox : EntityComponent<BaseEntity>, INotifyLOD
 		{
 			if ((Object)(object)msg.player != (Object)null)
 			{
-				ulong assignedRadioBy = msg.player.userID.Get();
-				AssignedRadioBy = assignedRadioBy;
+				AssignedRadioBy = msg.player.userID;
 			}
 			CurrentRadioIp = text;
 			base.baseEntity.ClientRPC(RpcTarget.NetworkGroup("OnRadioIPChanged"), CurrentRadioIp);
@@ -2249,7 +2248,10 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void ClearCurrentUser(BaseEntity.RPCMessage msg)
 	{
-		ClearCurrentUser();
+		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
+		{
+			ClearCurrentUser();
+		}
 	}
 
 	public void ClearCurrentUser()
@@ -2266,14 +2268,43 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 	public void SetCurrentUser(BaseEntity.RPCMessage msg)
 	{
 		BasePlayer player = msg.player;
-		if (!((Object)(object)currentPlayer == (Object)(object)player))
+		if (!((Object)(object)currentPlayer == (Object)(object)player) && CanBecomeUser(player))
 		{
-			UpdateServerPlayer(player);
-			if (serverState == Telephone.CallState.Dialing || serverState == Telephone.CallState.Ringing || serverState == Telephone.CallState.InProcess)
+			if (serverState == Telephone.CallState.Dialing || serverState == Telephone.CallState.InProcess)
 			{
-				ServerHangUp(default(BaseEntity.RPCMessage));
+				ServerHangUp();
 			}
+			UpdateServerPlayer(player);
 		}
+	}
+
+	private bool CanBecomeUser(BasePlayer player)
+	{
+		if ((Object)(object)player == (Object)null)
+		{
+			return false;
+		}
+		if ((Object)(object)currentPlayer == (Object)(object)player || IsUserGone(currentPlayer))
+		{
+			return true;
+		}
+		if (base.baseEntity is HeldEntity heldEntity)
+		{
+			return (Object)(object)heldEntity.GetOwnerPlayer() == (Object)(object)player;
+		}
+		return false;
+	}
+
+	private bool IsUserGone(BasePlayer player)
+	{
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002f: Unknown result type (might be due to invalid IL or missing references)
+		if (!((Object)(object)player == (Object)null) && !player.IsSleeping() && !player.IsDead())
+		{
+			return Vector3.SqrMagnitude(((Component)this).transform.position - ((Component)player).transform.position) > 25f;
+		}
+		return true;
 	}
 
 	private void UpdateServerPlayer(BasePlayer newPlayer)
@@ -2307,6 +2338,10 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void CallPhone(int number)
 	{
+		if (serverState != 0)
+		{
+			return;
+		}
 		if (number == PhoneNumber)
 		{
 			OnDialFailed(Telephone.DialFailReason.CallSelf);
@@ -2414,20 +2449,17 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void AnswerPhone(BaseEntity.RPCMessage msg)
 	{
-		if (((FacepunchBehaviour)this).IsInvoking((Action)TimeOutDialing))
+		if (serverState == Telephone.CallState.Ringing && !((Object)(object)activeOtherPhoneController == (Object)null) && activeOtherPhoneController.serverState == Telephone.CallState.Dialing && !((Object)(object)activeOtherPhoneController.activeOtherPhoneController != (Object)(object)this) && CanBecomeUser(msg.player) && Interface.CallHook("OnPhoneAnswer", (object)this, (object)activeOtherPhoneController) == null)
 		{
-			((FacepunchBehaviour)this).CancelInvoke((Action)TimeOutDialing);
-		}
-		if (!((Object)(object)activeOtherPhoneController == (Object)null))
-		{
-			BasePlayer player = msg.player;
-			if (Interface.CallHook("OnPhoneAnswer", (object)this, (object)activeOtherPhoneController) == null)
+			if (((FacepunchBehaviour)this).IsInvoking((Action)TimeOutDialing))
 			{
-				UpdateServerPlayer(player);
-				BeginCall();
-				activeOtherPhoneController.BeginCall();
-				Interface.CallHook("OnPhoneAnswered", (object)this, (object)activeOtherPhoneController);
+				((FacepunchBehaviour)this).CancelInvoke((Action)TimeOutDialing);
 			}
+			BasePlayer player = msg.player;
+			UpdateServerPlayer(player);
+			BeginCall();
+			activeOtherPhoneController.BeginCall();
+			Interface.CallHook("OnPhoneAnswered", (object)this, (object)activeOtherPhoneController);
 		}
 	}
 
@@ -2446,8 +2478,9 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 			{
 				activeOtherPhoneController.ServerPlayAnsweringMessage(this);
 			}
-			SetPhoneState(Telephone.CallState.Idle);
 			Interface.CallHook("OnPhoneDialTimedOut", (object)activeOtherPhoneController, (object)this, (object)activeOtherPhoneController.currentPlayer);
+			activeOtherPhoneController = null;
+			SetPhoneState(Telephone.CallState.Idle);
 		}
 	}
 
@@ -2594,7 +2627,7 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void OnReceivedVoiceFromUser(ReadOnlySpan<byte> data)
 	{
-		if ((Object)(object)activeOtherPhoneController != (Object)null)
+		if (serverState == Telephone.CallState.InProcess && (Object)(object)activeOtherPhoneController != (Object)null)
 		{
 			activeOtherPhoneController.OnReceivedDataFromConnectedPhone(data);
 		}
@@ -2628,7 +2661,7 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void RPC_UpdatePhoneName(BaseEntity.RPCMessage msg)
 	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
+		if (!((Object)(object)msg.player != (Object)(object)currentPlayer) && CanModifyPhoneName)
 		{
 			string newName = msg.read.String(256, false);
 			UpdatePhoneName(newName);
@@ -2654,6 +2687,7 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 		if (savedNumbers == null)
 		{
 			savedNumbers = Pool.Get<PhoneDirectory>();
+			savedNumbers.ShouldPool = false;
 		}
 		if (savedNumbers.entries == null)
 		{
@@ -2682,7 +2716,7 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void Server_AddSavedNumber(BaseEntity.RPCMessage msg)
 	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
+		if (!((Object)(object)msg.player != (Object)(object)currentPlayer) && CanSaveNumbers)
 		{
 			int number = msg.read.Int32();
 			string phoneName = msg.read.String(256, false);
@@ -2711,7 +2745,7 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void Server_RemoveSavedNumber(BaseEntity.RPCMessage msg)
 	{
-		if (!((Object)(object)msg.player != (Object)(object)currentPlayer))
+		if (!((Object)(object)msg.player != (Object)(object)currentPlayer) && CanSaveNumbers && savedNumbers?.entries != null)
 		{
 			uint number = msg.read.UInt32();
 			if (savedNumbers.entries.RemoveAll((DirectoryEntry p) => p.phoneNumber == number) > 0)
@@ -2728,30 +2762,7 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void WatchForDisconnects()
 	{
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-		bool flag = false;
-		if ((Object)(object)currentPlayer != (Object)null)
-		{
-			if (currentPlayer.IsSleeping())
-			{
-				flag = true;
-			}
-			if (currentPlayer.IsDead())
-			{
-				flag = true;
-			}
-			if (Vector3.SqrMagnitude(((Component)this).transform.position - ((Component)currentPlayer).transform.position) > 25f)
-			{
-				flag = true;
-			}
-		}
-		else
-		{
-			flag = true;
-		}
-		if (flag)
+		if (IsUserGone(currentPlayer))
 		{
 			ServerHangUp();
 			ClearCurrentUser();
@@ -3962,9 +3973,7 @@ public class AttackEntity : HeldEntity
 
 	public bool noHeadshots;
 
-	public EncryptedValue<float> nextAttackTime = float.NegativeInfinity;
-
-	public float NextAttackTime => nextAttackTime;
+	public float NextAttackTime { get; private set; } = float.NegativeInfinity;
 
 	protected bool VerifyMountedClientRPC(BasePlayer player)
 	{
@@ -4043,32 +4052,32 @@ public class AttackEntity : HeldEntity
 
 	public void StartAttackCooldownRaw(float cooldown)
 	{
-		nextAttackTime = Time.time + cooldown;
+		NextAttackTime = Time.time + cooldown;
 	}
 
 	public void StartAttackCooldown(float cooldown)
 	{
-		nextAttackTime = CalculateCooldownTime(nextAttackTime, cooldown, catchup: true, unscaledTime: false);
+		NextAttackTime = CalculateCooldownTime(NextAttackTime, cooldown, catchup: true, unscaledTime: false);
 	}
 
 	public void ResetAttackCooldown()
 	{
-		nextAttackTime = float.NegativeInfinity;
+		NextAttackTime = float.NegativeInfinity;
 	}
 
 	public bool HasAttackCooldown()
 	{
-		return Time.time < (float)nextAttackTime;
+		return Time.time < NextAttackTime;
 	}
 
 	protected float GetAttackCooldown()
 	{
-		return Mathf.Max((float)nextAttackTime - Time.time, 0f);
+		return Mathf.Max(NextAttackTime - Time.time, 0f);
 	}
 
 	protected float GetAttackIdle()
 	{
-		return Mathf.Max(Time.time - (float)nextAttackTime, 0f);
+		return Mathf.Max(Time.time - NextAttackTime, 0f);
 	}
 
 	protected float CalculateCooldownTime(float nextTime, float cooldown, bool catchup, bool unscaledTime)
@@ -5569,31 +5578,26 @@ public abstract class BaseNetworkable : BaseMonoBehaviour, IPrefabPostProcess, I
 
 	public abstract class EntityRealm : IEnumerable<BaseNetworkable>, IEnumerable
 	{
-		public HiddenValue<ListDictionary<NetworkableId, BaseNetworkable>> entityList;
+		public readonly ListDictionary<NetworkableId, BaseNetworkable> entityList = new ListDictionary<NetworkableId, BaseNetworkable>();
 
-		public int Count => entityList.Get().Count;
+		public int Count => entityList.Count;
 
 		protected abstract Manager visibilityManager { get; }
 
-		public EntityRealm()
-		{
-			entityList = new HiddenValue<ListDictionary<NetworkableId, BaseNetworkable>>(new ListDictionary<NetworkableId, BaseNetworkable>());
-		}
-
 		public bool Contains(NetworkableId uid)
 		{
-			//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-			return entityList.Get().Contains(uid);
+			//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+			return entityList.Contains(uid);
 		}
 
 		public BaseNetworkable Find(NetworkableId uid)
 		{
-			//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0014: Unknown result type (might be due to invalid IL or missing references)
 			TimeWarning val = TimeWarning.New("BaseNetworkable.Find", 0);
 			try
 			{
 				BaseNetworkable result = null;
-				if (!entityList.Get().TryGetValue(uid, ref result))
+				if (!entityList.TryGetValue(uid, ref result))
 				{
 					return null;
 				}
@@ -5647,12 +5651,12 @@ public abstract class BaseNetworkable : BaseMonoBehaviour, IPrefabPostProcess, I
 
 		public void RegisterID(BaseNetworkable ent)
 		{
-			//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-			//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0016: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0029: Unknown result type (might be due to invalid IL or missing references)
 			if (ent.net != null)
 			{
-				ListDictionary<NetworkableId, BaseNetworkable> val = entityList.Get();
+				ListDictionary<NetworkableId, BaseNetworkable> val = entityList;
 				if (val.Contains(ent.net.ID))
 				{
 					val[ent.net.ID] = ent;
@@ -5666,10 +5670,10 @@ public abstract class BaseNetworkable : BaseMonoBehaviour, IPrefabPostProcess, I
 
 		public void UnregisterID(BaseNetworkable ent)
 		{
-			//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0014: Unknown result type (might be due to invalid IL or missing references)
 			if (ent.net != null)
 			{
-				entityList.Get().Remove(ent.net.ID);
+				entityList.Remove(ent.net.ID);
 			}
 		}
 
@@ -5723,8 +5727,8 @@ public abstract class BaseNetworkable : BaseMonoBehaviour, IPrefabPostProcess, I
 
 		public Enumerator<BaseNetworkable> GetEnumerator()
 		{
-			//IL_0010: Unknown result type (might be due to invalid IL or missing references)
-			return entityList.Get().Values.GetEnumerator();
+			//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+			return entityList.Values.GetEnumerator();
 		}
 
 		IEnumerator<BaseNetworkable> IEnumerable<BaseNetworkable>.GetEnumerator()
@@ -5741,7 +5745,7 @@ public abstract class BaseNetworkable : BaseMonoBehaviour, IPrefabPostProcess, I
 
 		public virtual void Clear()
 		{
-			entityList.Get().Clear();
+			entityList.Clear();
 		}
 	}
 
@@ -5802,7 +5806,7 @@ public abstract class BaseNetworkable : BaseMonoBehaviour, IPrefabPostProcess, I
 	private uint serializedPrefabID;
 
 	[NonSerialized]
-	private EncryptedValue<uint> prefabIDValue = 0u;
+	public uint prefabID;
 
 	[Tooltip("If enabled the entity will send to everyone on the server - regardless of position")]
 	public bool globalBroadcast;
@@ -5893,18 +5897,6 @@ public abstract class BaseNetworkable : BaseMonoBehaviour, IPrefabPostProcess, I
 	public ServerOcclusion.Group OcclusionGroup => occlusionGroup;
 
 	public ListHashSet<BaseNetworkable> OcclusionGroupRefs => occlusionGroupRefs;
-
-	public uint prefabID
-	{
-		get
-		{
-			return prefabIDValue.Get();
-		}
-		set
-		{
-			prefabIDValue.Set(value);
-		}
-	}
 
 	public bool IsDestroyed { get; private set; }
 
@@ -7805,31 +7797,26 @@ using UnityEngine;
 
 public abstract class EntityRealm : IEnumerable<BaseNetworkable>, IEnumerable
 {
-	public HiddenValue<ListDictionary<NetworkableId, BaseNetworkable>> entityList;
+	public readonly ListDictionary<NetworkableId, BaseNetworkable> entityList = new ListDictionary<NetworkableId, BaseNetworkable>();
 
-	public int Count => entityList.Get().Count;
+	public int Count => entityList.Count;
 
 	protected abstract Manager visibilityManager { get; }
 
-	public EntityRealm()
-	{
-		entityList = new HiddenValue<ListDictionary<NetworkableId, BaseNetworkable>>(new ListDictionary<NetworkableId, BaseNetworkable>());
-	}
-
 	public bool Contains(NetworkableId uid)
 	{
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		return entityList.Get().Contains(uid);
+		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+		return entityList.Contains(uid);
 	}
 
 	public BaseNetworkable Find(NetworkableId uid)
 	{
-		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
 		TimeWarning val = TimeWarning.New("BaseNetworkable.Find", 0);
 		try
 		{
 			BaseNetworkable result = null;
-			if (!entityList.Get().TryGetValue(uid, ref result))
+			if (!entityList.TryGetValue(uid, ref result))
 			{
 				return null;
 			}
@@ -7883,12 +7870,12 @@ public abstract class EntityRealm : IEnumerable<BaseNetworkable>, IEnumerable
 
 	public void RegisterID(BaseNetworkable ent)
 	{
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
 		if (ent.net != null)
 		{
-			ListDictionary<NetworkableId, BaseNetworkable> val = entityList.Get();
+			ListDictionary<NetworkableId, BaseNetworkable> val = entityList;
 			if (val.Contains(ent.net.ID))
 			{
 				val[ent.net.ID] = ent;
@@ -7902,10 +7889,10 @@ public abstract class EntityRealm : IEnumerable<BaseNetworkable>, IEnumerable
 
 	public void UnregisterID(BaseNetworkable ent)
 	{
-		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
 		if (ent.net != null)
 		{
-			entityList.Get().Remove(ent.net.ID);
+			entityList.Remove(ent.net.ID);
 		}
 	}
 
@@ -7959,8 +7946,8 @@ public abstract class EntityRealm : IEnumerable<BaseNetworkable>, IEnumerable
 
 	public Enumerator<BaseNetworkable> GetEnumerator()
 	{
-		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
-		return entityList.Get().Values.GetEnumerator();
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		return entityList.Values.GetEnumerator();
 	}
 
 	IEnumerator<BaseNetworkable> IEnumerable<BaseNetworkable>.GetEnumerator()
@@ -7977,7 +7964,7 @@ public abstract class EntityRealm : IEnumerable<BaseNetworkable>, IEnumerable
 
 	public virtual void Clear()
 	{
-		entityList.Get().Clear();
+		entityList.Clear();
 	}
 }
 
@@ -9649,8 +9636,8 @@ public class PlayerBoat : BaseBoat, Anchor.IAnchorable, TriggerHurtNotChild.IHur
 		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
 		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
 		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cd: Unknown result type (might be due to invalid IL or missing references)
 		PooledList<Vector3> val = Pool.Get<PooledList<Vector3>>();
 		try
 		{
@@ -9665,7 +9652,7 @@ public class PlayerBoat : BaseBoat, Anchor.IAnchorable, TriggerHurtNotChild.IHur
 					return true;
 				}
 			}
-			Debug.LogWarning((object)("Failed to find dismount position for player :" + player.displayName + " / " + player.userID.Get() + " on obj : " + ((Object)((Component)this).gameObject).name));
+			Debug.LogWarning((object)("Failed to find dismount position for player :" + player.displayName + " / " + player.userID + " on obj : " + ((Object)((Component)this).gameObject).name));
 			res = ((Component)player).transform.position;
 			return false;
 		}
@@ -19644,8 +19631,8 @@ internal static class SimpleUpgrade
 
 	public static void DoUpgrade(BaseEntity entity, BasePlayer player, ItemDefinition upgradeItem)
 	{
+		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
 		if (entity is ISimpleUpgradable simpleUpgradable && simpleUpgradable.CanUpgrade(player, upgradeItem))
 		{
 			PayForUpgrade(entity, upgradeItem, player);
@@ -20837,7 +20824,6 @@ public class LerpBetweenPointsBool : MonoBehaviour, IClientComponent, IFlattenKe
 
 	public bool UseAsOffset;
 
-	[UnityEvent]
 	public void SetAtOffset(bool should)
 	{
 	}
@@ -24563,7 +24549,7 @@ public class DeepSeaFloatingCity : BaseEntity
 		//IL_0088: Unknown result type (might be due to invalid IL or missing references)
 		base.ServerInit();
 		DeepSeaManager.ServerFloatingCities.Add(this);
-		BakedShoreVectors bakedShoreVectors = PrefabAttribute.server.Find<BakedShoreVectors>(base.prefabID);
+		BakedShoreVectors bakedShoreVectors = PrefabAttribute.server.Find<BakedShoreVectors>(prefabID);
 		if (bakedShoreVectors != null)
 		{
 			((FacepunchBehaviour)this).Invoke((Action)delegate
@@ -24647,7 +24633,7 @@ public class DeepSeaIsland : BaseEntity, IDeepSeaSpawner
 		{
 			GetAllSpawnGroups();
 		}
-		BakedShoreVectors bakedShoreVectors = PrefabAttribute.server.Find<BakedShoreVectors>(base.prefabID);
+		BakedShoreVectors bakedShoreVectors = PrefabAttribute.server.Find<BakedShoreVectors>(prefabID);
 		if (bakedShoreVectors != null)
 		{
 			((FacepunchBehaviour)this).Invoke((Action)delegate
@@ -29198,22 +29184,18 @@ public class ConfigurePartyBalloonDialog : UIDialog
 
 	public FlexibleColorPicker textColorPicker;
 
-	[UnityEvent]
 	public void OnClickedConfirm()
 	{
 	}
 
-	[UnityEvent]
 	public void OnTextChanged(string newText)
 	{
 	}
 
-	[UnityEvent]
 	public void OnColourChanged(Color newColour)
 	{
 	}
 
-	[UnityEvent]
 	public void OnTextColourChanged(Color newColour)
 	{
 	}
@@ -29494,7 +29476,7 @@ public class MultiplayerDartsGameController : IDartsGameController, IDisposable
 	{
 		if (HasGameInProgress)
 		{
-			return GetActivePlayerData().UserID == (ulong)player.userID;
+			return GetActivePlayerData().UserID == player.userID;
 		}
 		return false;
 	}
@@ -29784,7 +29766,7 @@ public class SinglePlayerDartsGameController : IDartsGameController, IDisposable
 	{
 		if (HasGameInProgress && GetActivePlayerData().HasUser)
 		{
-			return GetActivePlayerData().UserID == (ulong)player.userID;
+			return GetActivePlayerData().UserID == player.userID;
 		}
 		return true;
 	}
@@ -29802,7 +29784,7 @@ public class SinglePlayerDartsGameController : IDartsGameController, IDisposable
 	{
 		if (HasGameInProgress)
 		{
-			return GetActivePlayerData().UserID == (ulong)player.userID;
+			return GetActivePlayerData().UserID == player.userID;
 		}
 		return false;
 	}
@@ -32305,9 +32287,9 @@ public class LootContainer : StorageContainer, ILootContainer, IFoodSpoilPause
 
 	public override bool OnStartBeingLooted(BasePlayer player)
 	{
-		//IL_002f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0035: Invalid comparison between Unknown and I4
-		//IL_0039: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0030: Invalid comparison between Unknown and I4
+		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
 		if (FirstLooterId == 0L && !player.isInvisible)
 		{
 			FirstLooterId = player.userID;
