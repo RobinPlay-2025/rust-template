@@ -191,7 +191,7 @@ public class Admin : ConsoleSystem
 		if (!flag && @string.Length == 0)
 		{
 			text = text + "hostname: " + ConVar.Server.hostname + "\n";
-			text = text + "version : " + 2637 + " secure (secure mode enabled, connected to Steam3)\n";
+			text = text + "version : " + 2638 + " secure (secure mode enabled, connected to Steam3)\n";
 			text = text + "map     : " + ConVar.Server.level + "\n";
 			text += $"players : {((IEnumerable<BasePlayer>)BasePlayer.activePlayerList).Count()} ({ConVar.Server.maxplayers} max) ({SingletonComponent<ServerMgr>.Instance.connectionQueue.Queued} queued) ({SingletonComponent<ServerMgr>.Instance.connectionQueue.Joining} joining)\n\n";
 		}
@@ -739,12 +739,11 @@ public class Admin : ConsoleSystem
 			arg.ReplyWith("No building blocks found");
 			return;
 		}
-		uint shippingContainerBlockColourForPlayer = BuildingBlock.GetShippingContainerBlockColourForPlayer(basePlayer);
 		foreach (BuildingBlock block in blocks)
 		{
 			if (!block.isClient && (block.grade == buildingGrade.type || changeAnyGrade))
 			{
-				block.ChangeGradeAndSkin(buildingGrade.type, buildingGrade.skin, playEffect: false, updateSkin: true, shippingContainerBlockColourForPlayer);
+				block.ChangeGradeAndSkin(buildingGrade.type, buildingGrade.skin, playEffect: false, updateSkin: true, basePlayer);
 			}
 		}
 	}
@@ -2548,7 +2547,7 @@ public class Admin : ConsoleSystem
 			}
 			if (grade != block.grade)
 			{
-				block.ChangeGradeAndSkin(targetGrade, skin, playEffect: false, updateSkin: true, null);
+				block.ChangeGradeAndSkin(targetGrade, skin);
 				total++;
 			}
 		});
@@ -2695,7 +2694,7 @@ public class Admin : ConsoleSystem
 		result.NetworkOut = (int)((Net.sv != null) ? ((BaseNetwork)Net.sv).GetStat((Connection)null, (StatTypeLong)1) : 0);
 		result.Restarting = SingletonComponent<ServerMgr>.Instance.Restarting;
 		result.SaveCreatedTime = SaveRestore.SaveCreatedTime.ToString();
-		result.Version = 2637;
+		result.Version = 2638;
 		result.Protocol = Protocol.printable;
 		return result;
 	}
@@ -7124,6 +7123,12 @@ public class Craft : ConsoleSystem
 }
 
 
+[Factory("crosshair")]
+public class Crosshair : ConsoleSystem
+{
+}
+
+
 [Factory("culling")]
 public class Culling : ConsoleSystem
 {
@@ -11530,7 +11535,8 @@ public class Entity : ConsoleSystem
 				{
 					if (destroy)
 					{
-						((FacepunchBehaviour)baseEntity).Invoke((Action)baseEntity.KillMessage, (float)num * 0.2f);
+						Action action = ((baseEntity is BoatBuildingBlock || baseEntity is IBoatBuildingPiece) ? KillWithBoat(baseEntity) : new Action(baseEntity.KillMessage));
+						((FacepunchBehaviour)baseEntity).Invoke(action, (float)num * 0.2f);
 					}
 					num++;
 				}
@@ -11541,6 +11547,14 @@ public class Entity : ConsoleSystem
 		{
 			((IDisposable)enumerator/*cast due to .constrained prefix*/).Dispose();
 		}
+	}
+
+	private static Action KillWithBoat(BaseEntity piece)
+	{
+		return delegate
+		{
+			PlayerBoat.KillPieceWithBoat(piece);
+		};
 	}
 
 	private static void ParseUserIds(Arg arg, List<ulong> ids)
@@ -13989,6 +14003,8 @@ public class Graphics : ConsoleSystem
 	[ClientVar(Help = "(Generated) When enabled, outputs detailed per-pass profiling data for the post-processing stack to the profiler; useful for identifying expensive post-processing passes")]
 	public static bool detailed_postprocessing_profiling = false;
 
+	private static int chosenVsyncMode = 2;
+
 	[ClientVar(Saved = true, Help = "(Generated) Shadow quality mode: 1 = hard, 2 = soft (PCF), 3 = high quality (PCSS), 4 = very high quality; higher modes are more expensive")]
 	public static int shadowmode = 2;
 
@@ -14126,6 +14142,20 @@ public class Graphics : ConsoleSystem
 		set
 		{
 			QualitySettings.vSyncCount = Mathf.Clamp(value, 0, 4);
+		}
+	}
+
+	[ClientVar(Saved = true, Help = "0 = off, 1 = vsync, 2 = frame pacing, vsync with less input delay")]
+	public static int vsyncmode
+	{
+		get
+		{
+			return chosenVsyncMode;
+		}
+		set
+		{
+			chosenVsyncMode = Mathf.Clamp(value, 0, 2);
+			ApplyVsyncMode();
 		}
 	}
 
@@ -14315,6 +14345,10 @@ public class Graphics : ConsoleSystem
 		{
 			WorkshopSkin.DownloadTimeout = value;
 		}
+	}
+
+	public static void ApplyVsyncMode()
+	{
 	}
 
 	[ClientVar(ClientAdmin = true, Help = "(Generated) Sets a player or entity as the live depth-of-field focus target by name/entity ID; the DoF focus distance tracks the target while set")]
@@ -20081,6 +20115,10 @@ public class Profile : ConsoleSystem
 
 	private const string PerfSnapshotHelp = "profile.perfsnapshot [delay=15, int] [name='Profile', str, no extension, max 32chars] [frames=10, int, max 10] [debug=false, dumps a binary snapshot as well]\nWill produce a JSON perf snapshot of <frames> that can be viewed in Perfetto or similar tools";
 
+	private const string PerfSnapshot_InstrumentHelp = "Instruments the server ahead of perf snapshots, in builds whose profiler needs it, so its code has settled by the time they're taken. Costs a little every frame until profile.perfsnapshot_revert";
+
+	private const string PerfSnapshot_RevertHelp = "Reverts what profile.perfsnapshot_instrument did";
+
 	private const string PerfSnapshot_StreamHelp = "profile.perfsnapshot_stream [name='Profile', str, no extension, max 32chars] [MainCap=32, int, max 256, buffer size for Main thread in Megabytes] [WorkerCap=8, int, max 256, buffer size for each Worker thread in Megabytes] [debug=false, dumps a binary snapshot as well]\nWill stream <mainCap>MB worth of data and generate a JSON snapshot that can be viewed in Perfetto or similar tools";
 
 	private const string WatchAllocsHelp = "Params: [Name = 'Allocs'] [maxStackDepth = 16].\nStarts tracking of allocs, dumping a [Name].json.gz record once conditions are met";
@@ -20347,6 +20385,18 @@ public class Profile : ConsoleSystem
 		};
 		InvokeHandler.InvokeRepeating((Behaviour)(object)SingletonComponent<InvokeHandler>.Instance, delayedTakeSnapshot, 0f, 1f);
 		arg.ReplyWith("ServerProfiler will record a perf snapshot after a delay");
+	}
+
+	[ServerVar(Help = "Instruments the server ahead of perf snapshots, in builds whose profiler needs it, so its code has settled by the time they're taken. Costs a little every frame until profile.perfsnapshot_revert")]
+	public static void PerfSnapshot_Instrument(Arg arg)
+	{
+		arg.ReplyWith("Perf snapshots need no instrumenting in this build");
+	}
+
+	[ServerVar(Help = "Reverts what profile.perfsnapshot_instrument did")]
+	public static void PerfSnapshot_Revert(Arg arg)
+	{
+		arg.ReplyWith("Perf snapshots need no instrumenting in this build");
 	}
 
 	[ServerVar(Help = "profile.perfsnapshot_stream [name='Profile', str, no extension, max 32chars] [MainCap=32, int, max 256, buffer size for Main thread in Megabytes] [WorkerCap=8, int, max 256, buffer size for each Worker thread in Megabytes] [debug=false, dumps a binary snapshot as well]\nWill stream <mainCap>MB worth of data and generate a JSON snapshot that can be viewed in Perfetto or similar tools")]
@@ -24498,7 +24548,7 @@ public class Tattoo
 				pendingBotTattoos.RemoveAt(i);
 				if (basePlayer.IsValid() && !task.IsFaulted)
 				{
-					basePlayer.ApplyTattoo(basePlayer, task.Result.Item1, task.Result.Item2, moderate: false);
+					basePlayer.ApplyTattoo(basePlayer, task.Result.Item1, task.Result.Item2, null, null, moderate: false);
 				}
 				break;
 			}

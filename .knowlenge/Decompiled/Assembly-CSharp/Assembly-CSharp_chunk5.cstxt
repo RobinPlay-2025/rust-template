@@ -3523,7 +3523,7 @@ public class BaseSculpture : BaseCombatEntity, IUGCBrowserEntity, IServerFileRec
 			for (int i = 0; i < ServerUpdateProcessQueue.Count; i++)
 			{
 				BaseSculpture baseSculpture = ServerUpdateProcessQueue[i];
-				if (!((Object)(object)baseSculpture == (Object)null))
+				if (!((Object)(object)baseSculpture == (Object)null) && baseSculpture.SDFSet.IsCreated)
 				{
 					Debug.Assert(baseSculpture.isServer, "Added client sculpture to server process queue");
 					baseSculpture.ServerSculptureUpdate();
@@ -3699,19 +3699,23 @@ public class BaseSculpture : BaseCombatEntity, IUGCBrowserEntity, IServerFileRec
 	[ServerVar(ServerAdmin = true)]
 	public static void ListSavedSculptures(Arg arg)
 	{
-		string sculpturePath = SculpturePath;
+		ReplyWithSculptFiles(arg, SculpturePath, "Sculptures");
+	}
+
+	internal static void ReplyWithSculptFiles(Arg arg, string folder, string title)
+	{
 		TextTable val = Pool.Get<TextTable>();
 		val.Clear();
-		val.AddColumn("Sculptures");
-		foreach (string item in Directory.EnumerateFiles(sculpturePath))
+		val.AddColumn(title);
+		foreach (string item in Directory.EnumerateFiles(folder))
 		{
-			val.AddRow(new string[1] { Path.GetRelativePath(sculpturePath, item) });
+			val.AddRow(new string[1] { Path.GetRelativePath(folder, item) });
 		}
 		arg.ReplyWith(((object)val).ToString());
 		Pool.Free<TextTable>(ref val);
 	}
 
-	private static bool TryGetSculptureFilePath(Arg arg, out string path)
+	internal static bool TryGetSculptFilePath(Arg arg, string folder, out string path)
 	{
 		string @string = arg.GetString(0, "");
 		if (string.IsNullOrEmpty(@string) || @string.Contains("..") || @string.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
@@ -3720,15 +3724,15 @@ public class BaseSculpture : BaseCombatEntity, IUGCBrowserEntity, IServerFileRec
 			path = null;
 			return false;
 		}
-		path = Path.Combine(SculpturePath, Path.ChangeExtension(@string, ".sculpt"));
+		path = Path.Combine(folder, Path.ChangeExtension(@string, ".sculpt"));
 		return true;
 	}
 
 	[ServerVar(ServerAdmin = true)]
 	public static void SaveSculpture(Arg arg)
 	{
-		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
-		if (TryGetSculptureFilePath(arg, out var path))
+		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
+		if (TryGetSculptFilePath(arg, SculpturePath, out var path))
 		{
 			if (!Directory.Exists(SculpturePath))
 			{
@@ -3762,12 +3766,12 @@ public class BaseSculpture : BaseCombatEntity, IUGCBrowserEntity, IServerFileRec
 	[ServerVar(ClientAdmin = true)]
 	public static void LoadSculpture(Arg arg)
 	{
-		//IL_0074: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0079: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0115: Unknown result type (might be due to invalid IL or missing references)
-		if (!TryGetSculptureFilePath(arg, out var path) || !File.Exists(path))
+		//IL_0046: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
+		//IL_011a: Unknown result type (might be due to invalid IL or missing references)
+		if (!TryGetSculptFilePath(arg, SculpturePath, out var path) || !File.Exists(path))
 		{
 			return;
 		}
@@ -6430,6 +6434,8 @@ public class BaseVehicle : BaseMountable, VehicleSpawner.IVehicleSpawnUser
 
 	public event Action<HitInfo> BeenAttacked;
 
+	public event Action<HitInfo> MounteeAttacked;
+
 	public event Action OnDismountAll;
 
 	public event Action Died;
@@ -6837,6 +6843,7 @@ public class BaseVehicle : BaseMountable, VehicleSpawner.IVehicleSpawnUser
 
 	public override void MounteeTookDamage(BasePlayer mountee, HitInfo info)
 	{
+		this.MounteeAttacked?.Invoke(info);
 	}
 
 	public override void DismountAllPlayers()
@@ -10274,8 +10281,9 @@ public class BatteringRam : BaseSiegeWeapon, IEngineControllerUser, IEntity, Veh
 				flagsUpdateScope.Set(Flags.Reserved15, b: true);
 			}
 			SpawnDoorGib();
+			DisableDoor();
 		}
-		if ((Object)(object)doorRigidBody != (Object)null)
+		if ((Object)(object)doorRigidBody != (Object)null && HasDoor())
 		{
 			if (rigidBody.isKinematic != doorRigidBody.isKinematic)
 			{
@@ -18351,7 +18359,7 @@ using Rust;
 using UnityEngine;
 using UnityEngine.Assertions;
 
-public class BuildingBlock : StabilityEntity
+public class BuildingBlock : StabilityEntity, ISprayCanColorable
 {
 	public static class BlockFlags
 	{
@@ -18386,9 +18394,9 @@ public class BuildingBlock : StabilityEntity
 
 	public ulong lastModelState;
 
-	private uint lastCustomColour;
+	private uint lastColorId;
 
-	private uint playerCustomColourToApply;
+	private uint playerColorIdToApply;
 
 	public BuildingGrade.Enum grade;
 
@@ -18445,9 +18453,21 @@ public class BuildingBlock : StabilityEntity
 
 	private static Vector3[] outsideLookupOffsets;
 
+	public EntityColorSwapLookup.ColorDataset colorDataset
+	{
+		get
+		{
+			if (!(currentSkin is ConstructionSkin_CustomDetail constructionSkin_CustomDetail))
+			{
+				return null;
+			}
+			return constructionSkin_CustomDetail.colorDataset;
+		}
+	}
+
 	public ulong modelState { get; set; }
 
-	public uint customColour { get; private set; }
+	public uint colorId { get; private set; }
 
 	public ConstructionGrade currentGrade
 	{
@@ -18750,7 +18770,7 @@ public class BuildingBlock : StabilityEntity
 				buildingBlock.blockDefinition = PrefabAttribute.server.Find<Construction>(buildingBlock.prefabID);
 				buildingBlock.SetGrade(grade);
 				buildingBlock.skinID = skinID;
-				buildingBlock.playerCustomColourToApply = customColour;
+				buildingBlock.playerColorIdToApply = colorId;
 				buildingBlock.ResetLifeStateOnSpawn = false;
 				buildingBlock.InitializeHealth(base.health, buildingBlock.StartMaxHealth());
 				buildingBlock.OwnerID = base.OwnerID;
@@ -18944,8 +18964,8 @@ public class BuildingBlock : StabilityEntity
 
 	private void TryUpgradeToGrade(ConstructionGrade g, BasePlayer player, bool requireOwnedSkin = true)
 	{
-		//IL_022c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0231: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0285: Unknown result type (might be due to invalid IL or missing references)
+		//IL_028a: Unknown result type (might be due to invalid IL or missing references)
 		if (!CanChangeToGrade(g.gradeBase.type, g.gradeBase.skin, player))
 		{
 			if (!((Object)(object)DeployVolume.LastDeployHit != (Object)null))
@@ -18980,15 +19000,18 @@ public class BuildingBlock : StabilityEntity
 				return;
 			}
 			PayForUpgrade(g, player);
-			if ((Object)(object)player != (Object)null)
+			ConstructionSkin targetSkin = GetTargetSkin(g);
+			uint num = (((Object)(object)targetSkin != (Object)null) ? targetSkin.GetPreferredColorId(player) : 0u);
+			playerColorIdToApply = (((Object)(object)targetSkin != (Object)null) ? targetSkin.GetStartingDetailColor(num) : 0u);
+			if (g.gradeBase.type == grade && g.gradeBase.skin == skinID)
 			{
-				playerCustomColourToApply = GetShippingContainerBlockColourForPlayer(player);
+				playerColorIdToApply = colorId;
 			}
-			ClientRPC(RpcTarget.NetworkGroup("DoUpgradeEffect"), (int)g.gradeBase.type, g.gradeBase.skin);
+			ClientRPC(RpcTarget.NetworkGroup("DoUpgradeEffect"), (int)g.gradeBase.type, g.gradeBase.skin, playerColorIdToApply);
 			BuildingGrade.Enum @enum = grade;
 			OnSkinChanged(skinID, g.gradeBase.skin);
 			ChangeGrade(g.gradeBase.type, playEffect: true);
-			Analytics.Azure.OnBuildingBlockUpgraded(player, this, g.gradeBase.type, playerCustomColourToApply, g.gradeBase.skin, (Object)(object)((Component)this).GetComponentInChildren<ConstructionSkin_CustomDetail>() != (Object)null);
+			Analytics.Azure.OnBuildingBlockUpgraded(player, this, g.gradeBase.type, num, g.gradeBase.skin, (Object)(object)((Component)this).GetComponentInChildren<ConstructionSkin_CustomDetail>() != (Object)null);
 			if ((Object)(object)player != (Object)null && @enum != g.gradeBase.type)
 			{
 				player.ProcessMissionEvent(BaseMission.MissionEventType.UPGRADE_BUILDING_GRADE, new BaseMission.MissionEventPayload
@@ -19002,25 +19025,20 @@ public class BuildingBlock : StabilityEntity
 		}
 	}
 
-	public static uint GetShippingContainerBlockColourForPlayer(BasePlayer player)
+	private static ConstructionSkin GetTargetSkin(ConstructionGrade targetGrade)
 	{
-		if ((Object)(object)player == (Object)null)
+		if (!targetGrade.skinObject.isValid)
 		{
-			return 0u;
+			return null;
 		}
-		int infoInt = player.GetInfoInt("client.SelectedShippingContainerBlockColour", 0);
-		if (infoInt >= 0)
-		{
-			return (uint)infoInt;
-		}
-		return 0u;
+		return targetGrade.skinObject.Get().GetComponent<ConstructionSkin>();
 	}
 
-	public void ChangeGradeAndSkin(BuildingGrade.Enum targetGrade, ulong skin, bool playEffect = false, bool updateSkin = true, uint? color = null)
+	public void ChangeGradeAndSkin(BuildingGrade.Enum targetGrade, ulong skin, bool playEffect = false, bool updateSkin = true, BasePlayer colorPreferenceFrom = null)
 	{
 		OnSkinChanged(skinID, skin);
 		ChangeGrade(targetGrade, playEffect, updateSkin);
-		customColour = (color.HasValue ? currentSkin.GetStartingDetailColour(color.Value) : 0u);
+		colorId = (((Object)(object)colorPreferenceFrom != (Object)null) ? currentSkin.GetStartingDetailColor(currentSkin.GetPreferredColorId(colorPreferenceFrom)) : 0u);
 	}
 
 	public void ChangeGrade(BuildingGrade.Enum targetGrade, bool playEffect = false, bool updateSkin = true)
@@ -19062,11 +19080,11 @@ public class BuildingBlock : StabilityEntity
 		}
 	}
 
-	public void SetCustomColour(uint newColour)
+	public void SetColorId(uint newColorId)
 	{
-		if (newColour != customColour)
+		if (newColorId != colorId)
 		{
-			customColour = newColour;
+			colorId = newColorId;
 			SendNetworkUpdateImmediate();
 			ClientRPC(RpcTarget.NetworkGroup("RefreshSkin"));
 			GlobalNetworkHandler.server.TrySendNetworkUpdate(this);
@@ -19213,7 +19231,7 @@ public class BuildingBlock : StabilityEntity
 			currentSkin = val.GetComponent<ConstructionSkin>();
 			if ((Object)(object)currentSkin != (Object)null && base.isServer && !Application.isLoading)
 			{
-				customColour = currentSkin.GetStartingDetailColour(playerCustomColourToApply);
+				colorId = currentSkin.GetStartingDetailColor(playerColorIdToApply);
 			}
 			Model component = ((Component)currentSkin).GetComponent<Model>();
 			SetModel(component);
@@ -19229,8 +19247,8 @@ public class BuildingBlock : StabilityEntity
 		}
 		bool flag2 = lastModelState != modelState;
 		lastModelState = modelState;
-		bool flag3 = lastCustomColour != customColour;
-		lastCustomColour = customColour;
+		bool flag3 = lastColorId != colorId;
+		lastColorId = colorId;
 		if (flag || flag2 || forceSkinRefresh || flag3)
 		{
 			currentSkin.Refresh(this);
@@ -19534,20 +19552,20 @@ public class BuildingBlock : StabilityEntity
 		info.msg.buildingBlock.wallpaperHealth2 = Mathf.Max(wallpaperHealth2, 0f);
 		info.msg.buildingBlock.wallpaperRotation = wallpaperRotation;
 		info.msg.buildingBlock.wallpaperRotation2 = wallpaperRotation2;
-		if (customColour != 0)
+		if (colorId != 0)
 		{
 			info.msg.simpleUint = Pool.Get<SimpleUInt>();
-			info.msg.simpleUint.value = customColour;
+			info.msg.simpleUint.value = colorId;
 		}
 	}
 
 	public override void Load(LoadInfo info)
 	{
 		base.Load(info);
-		customColour = 0u;
+		colorId = 0u;
 		if (info.msg.simpleUint != null)
 		{
-			customColour = info.msg.simpleUint.value;
+			colorId = info.msg.simpleUint.value;
 		}
 		if (info.msg.buildingBlock != null)
 		{
@@ -20362,6 +20380,61 @@ public class BuildingPrivlidge : StorageContainer, IPrivilege
 				}
 				return true;
 			}
+			if (rpc == 277554898 && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - AddAuthorizeList"));
+				}
+				TimeWarning val2 = TimeWarning.New("AddAuthorizeList", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.CallsPerSecond.Test(277554898u, "AddAuthorizeList", this, player, 10uL))
+						{
+							return true;
+						}
+						if (!RPC_Server.IsVisible.Test(277554898u, "AddAuthorizeList", this, player, 3f))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage rpc3 = rPCMessage;
+							AddAuthorizeList(rpc3);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex2)
+					{
+						Debug.LogException(ex2);
+						player.Kick("RPC Error in AddAuthorizeList");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
 			if (rpc == 253307592 && (Object)(object)player != (Object)null)
 			{
 				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
@@ -20375,7 +20448,7 @@ public class BuildingPrivlidge : StorageContainer, IPrivilege
 					TimeWarning val3 = TimeWarning.New("Conditions", 0);
 					try
 					{
-						if (!RPC_Server.CallsPerSecond.Test(253307592u, "ClearList", this, player, 5uL))
+						if (!RPC_Server.CallsPerSecond.Test(253307592u, "ClearList", this, player, 1uL))
 						{
 							return true;
 						}
@@ -20397,17 +20470,17 @@ public class BuildingPrivlidge : StorageContainer, IPrivilege
 							rPCMessage.connection = msg.connection;
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
-							RPCMessage rpc3 = rPCMessage;
-							ClearList(rpc3);
+							RPCMessage rpc4 = rPCMessage;
+							ClearList(rpc4);
 						}
 						finally
 						{
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex2)
+					catch (Exception ex3)
 					{
-						Debug.LogException(ex2);
+						Debug.LogException(ex3);
 						player.Kick("RPC Error in ClearList");
 					}
 				}
@@ -20452,17 +20525,17 @@ public class BuildingPrivlidge : StorageContainer, IPrivilege
 							rPCMessage.connection = msg.connection;
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
-							RPCMessage rpc4 = rPCMessage;
-							RemoveSelfAuthorize(rpc4);
+							RPCMessage rpc5 = rPCMessage;
+							RemoveSelfAuthorize(rpc5);
 						}
 						finally
 						{
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex3)
+					catch (Exception ex4)
 					{
-						Debug.LogException(ex3);
+						Debug.LogException(ex4);
 						player.Kick("RPC Error in RemoveSelfAuthorize");
 					}
 				}
@@ -20511,9 +20584,9 @@ public class BuildingPrivlidge : StorageContainer, IPrivilege
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex4)
+					catch (Exception ex5)
 					{
-						Debug.LogException(ex4);
+						Debug.LogException(ex5);
 						player.Kick("RPC Error in RPC_Rotate");
 					}
 				}
@@ -21747,13 +21820,56 @@ public class BuildingPrivlidge : StorageContainer, IPrivilege
 		}
 	}
 
-	public void AddPlayer(BasePlayer granter, ulong targetPlayerId)
+	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
+	[RPC_Server.CallsPerSecond(10uL)]
+	private void AddAuthorizeList(RPCMessage rpc)
+	{
+		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
+		if (!rpc.player.CanInteract() || !CanAdministrate(rpc.player))
+		{
+			return;
+		}
+		RepeatedElementLimitScope val = rpc.read.UseRepeatedElementLimit(100);
+		try
+		{
+			Whitelist val2 = rpc.read.Proto<Whitelist>((Whitelist)null);
+			try
+			{
+				foreach (ulong user in val2.users)
+				{
+					if (AtMaxAuthCapacity())
+					{
+						rpc.player.ShowToast(GameTip.Styles.Red_Normal, authLimitReachedPhrase, false);
+						break;
+					}
+					AddPlayer(rpc.player, user, recalculateUpkeep: false);
+				}
+				RecalculateGroupUpkeep();
+				SendNetworkUpdate();
+			}
+			finally
+			{
+				((IDisposable)val2)?.Dispose();
+			}
+		}
+		finally
+		{
+			((IDisposable)(RepeatedElementLimitScope)(ref val)/*cast due to .constrained prefix*/).Dispose();
+		}
+	}
+
+	public void AddPlayer(BasePlayer granter, ulong targetPlayerId, bool recalculateUpkeep = true)
 	{
 		if (!AtMaxAuthCapacity() && authorizedPlayers.Add(targetPlayerId))
 		{
 			recentGroupMembers.Remove(targetPlayerId);
 			Analytics.Azure.OnEntityAuthChanged(this, granter, authorizedPlayers, "added", targetPlayerId);
-			RecalculateGroupUpkeep();
+			if (recalculateUpkeep)
+			{
+				RecalculateGroupUpkeep();
+			}
 			UpdateMaxAuthCapacity();
 			QueuePrivilegeReceiverUpdate(targetPlayerId);
 		}
@@ -21785,7 +21901,7 @@ public class BuildingPrivlidge : StorageContainer, IPrivilege
 
 	[RPC_Server]
 	[RPC_Server.IsVisible(3f)]
-	[RPC_Server.CallsPerSecond(5uL)]
+	[RPC_Server.CallsPerSecond(1uL)]
 	public void ClearList(RPCMessage rpc)
 	{
 		if (rpc.player.CanInteract() && CanAdministrate(rpc.player) && Interface.CallHook("OnCupboardClearList", (object)this, (object)rpc.player) == null)
@@ -31926,623 +32042,6 @@ public class ClanManager : BaseEntity
 			Shutdown();
 		}
 	}
-}
-
-
-using System;
-using System.Collections.Generic;
-using ConVar;
-using Facepunch;
-using Facepunch.Extend;
-using Facepunch.Rust;
-using Network;
-using Oxide.Core;
-using ProtoBuf;
-using Rust;
-using UnityEngine;
-using UnityEngine.Assertions;
-
-public class CodeLock : BaseLock, IReskinCallback
-{
-	public struct CodeLockPreserveInfo
-	{
-		public string code;
-
-		public string guestCode;
-
-		public bool isLocked;
-
-		public List<ulong> whitelistPlayers;
-
-		public List<ulong> guestPlayers;
-	}
-
-	public GameObjectRef keyEnterDialog;
-
-	public GameObjectRef effectUnlocked;
-
-	public GameObjectRef effectLocked;
-
-	public GameObjectRef effectDenied;
-
-	public GameObjectRef effectCodeChanged;
-
-	public GameObjectRef effectShock;
-
-	public const Flags Flag_CodeEntryBlocked = Flags.Reserved11;
-
-	public static readonly Phrase blockwarning = new Phrase("codelock.blockwarning", "Further failed attempts will block code entry for some time");
-
-	public bool hasCode;
-
-	[ServerVar(Help = "(Generated) Maximum number of failed code entry attempts on a code lock before the player is locked out; default 8")]
-	public static float maxFailedAttempts = 8f;
-
-	[ServerVar(Help = "(Generated) Duration in seconds a player is locked out from attempting the code lock after exceeding maxFailedAttempts; default 900s (15 minutes)")]
-	public static float lockoutCooldown = 900f;
-
-	public bool hasGuestCode;
-
-	[NonSerialized]
-	public string code = string.Empty;
-
-	[NonSerialized]
-	public string guestCode = string.Empty;
-
-	[NonSerialized]
-	public List<ulong> whitelistPlayers = new List<ulong>();
-
-	[NonSerialized]
-	public List<ulong> guestPlayers = new List<ulong>();
-
-	public int wrongCodes;
-
-	public float lastWrongTime = float.NegativeInfinity;
-
-	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
-	{
-		TimeWarning val = TimeWarning.New("CodeLock.OnRpcMessage", 0);
-		try
-		{
-			if (rpc == 4013784361u && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - RPC_ChangeCode"));
-				}
-				TimeWarning val2 = TimeWarning.New("RPC_ChangeCode", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Conditions", 0);
-					try
-					{
-						if (!RPC_Server.MaxDistance.Test(4013784361u, "RPC_ChangeCode", this, player, 3f, checkParent: true))
-						{
-							return true;
-						}
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-					try
-					{
-						val3 = TimeWarning.New("Call", 0);
-						try
-						{
-							RPCMessage rPCMessage = default(RPCMessage);
-							rPCMessage.connection = msg.connection;
-							rPCMessage.player = player;
-							rPCMessage.read = msg.read;
-							RPCMessage rpc2 = rPCMessage;
-							RPC_ChangeCode(rpc2);
-						}
-						finally
-						{
-							((IDisposable)val3)?.Dispose();
-						}
-					}
-					catch (Exception ex)
-					{
-						Debug.LogException(ex);
-						player.Kick("RPC Error in RPC_ChangeCode");
-					}
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-			if (rpc == 2626067433u && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - TryLock"));
-				}
-				TimeWarning val2 = TimeWarning.New("TryLock", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Conditions", 0);
-					try
-					{
-						if (!RPC_Server.MaxDistance.Test(2626067433u, "TryLock", this, player, 3f, checkParent: true))
-						{
-							return true;
-						}
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-					try
-					{
-						val3 = TimeWarning.New("Call", 0);
-						try
-						{
-							RPCMessage rPCMessage = default(RPCMessage);
-							rPCMessage.connection = msg.connection;
-							rPCMessage.player = player;
-							rPCMessage.read = msg.read;
-							RPCMessage rpc3 = rPCMessage;
-							TryLock(rpc3);
-						}
-						finally
-						{
-							((IDisposable)val3)?.Dispose();
-						}
-					}
-					catch (Exception ex2)
-					{
-						Debug.LogException(ex2);
-						player.Kick("RPC Error in TryLock");
-					}
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-			if (rpc == 1718262 && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - TryUnlock"));
-				}
-				TimeWarning val2 = TimeWarning.New("TryUnlock", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Conditions", 0);
-					try
-					{
-						if (!RPC_Server.MaxDistance.Test(1718262u, "TryUnlock", this, player, 3f, checkParent: true))
-						{
-							return true;
-						}
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-					try
-					{
-						val3 = TimeWarning.New("Call", 0);
-						try
-						{
-							RPCMessage rPCMessage = default(RPCMessage);
-							rPCMessage.connection = msg.connection;
-							rPCMessage.player = player;
-							rPCMessage.read = msg.read;
-							RPCMessage rpc4 = rPCMessage;
-							TryUnlock(rpc4);
-						}
-						finally
-						{
-							((IDisposable)val3)?.Dispose();
-						}
-					}
-					catch (Exception ex3)
-					{
-						Debug.LogException(ex3);
-						player.Kick("RPC Error in TryUnlock");
-					}
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-			if (rpc == 418605506 && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - UnlockWithCode"));
-				}
-				TimeWarning val2 = TimeWarning.New("UnlockWithCode", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Conditions", 0);
-					try
-					{
-						if (!RPC_Server.MaxDistance.Test(418605506u, "UnlockWithCode", this, player, 3f, checkParent: true))
-						{
-							return true;
-						}
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-					try
-					{
-						val3 = TimeWarning.New("Call", 0);
-						try
-						{
-							RPCMessage rPCMessage = default(RPCMessage);
-							rPCMessage.connection = msg.connection;
-							rPCMessage.player = player;
-							rPCMessage.read = msg.read;
-							RPCMessage rpc5 = rPCMessage;
-							UnlockWithCode(rpc5);
-						}
-						finally
-						{
-							((IDisposable)val3)?.Dispose();
-						}
-					}
-					catch (Exception ex4)
-					{
-						Debug.LogException(ex4);
-						player.Kick("RPC Error in UnlockWithCode");
-					}
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-		return base.OnRpcMessage(player, rpc, msg);
-	}
-
-	public bool IsCodeEntryBlocked()
-	{
-		return HasFlag(Flags.Reserved11);
-	}
-
-	public override void Load(LoadInfo info)
-	{
-		base.Load(info);
-		if (info.msg.codeLock != null)
-		{
-			hasCode = info.msg.codeLock.hasCode;
-			hasGuestCode = info.msg.codeLock.hasGuestCode;
-			LoadCodelockPrivateData(info.msg.codeLock);
-		}
-	}
-
-	public void LoadCodelockPrivateData(CodeLock proto)
-	{
-		if (proto?.pv != null)
-		{
-			code = proto.pv.code;
-			whitelistPlayers = List.ShallowClonePooled<ulong>(proto.pv.users);
-			guestCode = proto.pv.guestCode;
-			guestPlayers = List.ShallowClonePooled<ulong>(proto.pv.guestUsers);
-		}
-	}
-
-	internal void DoEffect(string effect)
-	{
-		//IL_0003: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0008: Unknown result type (might be due to invalid IL or missing references)
-		Effect.server.Run(effect, this, 0u, Vector3.zero, Vector3.forward);
-	}
-
-	public override bool GetPlayerLockPermission(BasePlayer player)
-	{
-		if (!IsLocked())
-		{
-			return true;
-		}
-		if (whitelistPlayers.Contains(player.userID) || guestPlayers.Contains(player.userID))
-		{
-			return true;
-		}
-		return false;
-	}
-
-	public override bool OnTryToOpen(BasePlayer player)
-	{
-		object obj = Interface.CallHook("CanUseLockedEntity", (object)player, (object)this);
-		if (obj is bool)
-		{
-			return (bool)obj;
-		}
-		if (!IsLocked())
-		{
-			return true;
-		}
-		if (whitelistPlayers.Contains(player.userID) || guestPlayers.Contains(player.userID))
-		{
-			DoEffect(effectUnlocked.resourcePath);
-			return true;
-		}
-		DoEffect(effectDenied.resourcePath);
-		return false;
-	}
-
-	public override bool OnTryToClose(BasePlayer player)
-	{
-		object obj = Interface.CallHook("CanUseLockedEntity", (object)player, (object)this);
-		if (obj is bool)
-		{
-			return (bool)obj;
-		}
-		if (!IsLocked())
-		{
-			return true;
-		}
-		if (whitelistPlayers.Contains(player.userID) || guestPlayers.Contains(player.userID))
-		{
-			DoEffect(effectUnlocked.resourcePath);
-			return true;
-		}
-		DoEffect(effectDenied.resourcePath);
-		return false;
-	}
-
-	public override bool CanUseNetworkCache(Connection connection)
-	{
-		return false;
-	}
-
-	public override void Save(SaveInfo info)
-	{
-		base.Save(info);
-		info.msg.codeLock = Pool.Get<CodeLock>();
-		info.msg.codeLock.hasGuestCode = guestCode.Length > 0;
-		info.msg.codeLock.hasCode = code.Length > 0;
-		if (!info.forDisk && info.forConnection != null)
-		{
-			info.msg.codeLock.hasAuth = whitelistPlayers.Contains(info.forConnection.userid);
-			info.msg.codeLock.hasGuestAuth = guestPlayers.Contains(info.forConnection.userid);
-		}
-		if (info.forDisk)
-		{
-			info.msg.codeLock.pv = Pool.Get<Private>();
-			info.msg.codeLock.pv.code = code;
-			info.msg.codeLock.pv.users = List.ShallowClonePooled<ulong>(whitelistPlayers);
-			info.msg.codeLock.pv.guestCode = guestCode;
-			info.msg.codeLock.pv.guestUsers = List.ShallowClonePooled<ulong>(guestPlayers);
-		}
-	}
-
-	[RPC_Server]
-	[RPC_Server.MaxDistance(3f, CheckParent = true)]
-	private void RPC_ChangeCode(RPCMessage rpc)
-	{
-		if (!rpc.player.CanInteract())
-		{
-			return;
-		}
-		string text = rpc.read.String(256, false);
-		bool flag = rpc.read.Bit();
-		if (IsLocked() || text.Length != 4 || !StringEx.IsNumeric(text) || (!hasCode && flag) || Interface.CallHook("CanChangeCode", (object)rpc.player, (object)this, (object)text, (object)flag) != null)
-		{
-			return;
-		}
-		if (!hasCode && !flag)
-		{
-			using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-			flagsUpdateScope.Set(Flags.Locked, b: true);
-		}
-		Analytics.Azure.OnCodelockChanged(rpc.player, this, flag ? guestCode : code, text, flag);
-		if (!flag)
-		{
-			code = text;
-			hasCode = code.Length > 0;
-			whitelistPlayers.Clear();
-			whitelistPlayers.Add(rpc.player.userID);
-		}
-		else
-		{
-			guestCode = text;
-			hasGuestCode = guestCode.Length > 0;
-			guestPlayers.Clear();
-			guestPlayers.Add(rpc.player.userID);
-		}
-		Interface.CallHook("OnCodeChanged", (object)rpc.player, (object)this, (object)text, (object)flag);
-		DoEffect(effectCodeChanged.resourcePath);
-		SendNetworkUpdate();
-		UpdateParentBox();
-		MarkGroupUpkeepDirty();
-	}
-
-	[RPC_Server]
-	[RPC_Server.MaxDistance(3f, CheckParent = true)]
-	private void TryUnlock(RPCMessage rpc)
-	{
-		if (rpc.player.CanInteract() && IsLocked() && Interface.CallHook("CanUnlock", (object)rpc.player, (object)this) == null && !IsCodeEntryBlocked() && whitelistPlayers.Contains(rpc.player.userID))
-		{
-			DoEffect(effectUnlocked.resourcePath);
-			SetFlagLocal(Flags.Locked, b: false);
-			SendNetworkUpdate();
-		}
-	}
-
-	[RPC_Server]
-	[RPC_Server.MaxDistance(3f, CheckParent = true)]
-	private void TryLock(RPCMessage rpc)
-	{
-		if (rpc.player.CanInteract() && !IsLocked() && code.Length == 4 && Interface.CallHook("CanLock", (object)rpc.player, (object)this) == null && whitelistPlayers.Contains(rpc.player.userID))
-		{
-			DoEffect(effectLocked.resourcePath);
-			SetFlagLocal(Flags.Locked, b: true);
-			SendNetworkUpdate();
-		}
-	}
-
-	public void ClearCodeEntryBlocked()
-	{
-		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
-		{
-			flagsUpdateScope.Set(Flags.Reserved11, b: false);
-		}
-		wrongCodes = 0;
-	}
-
-	[RPC_Server]
-	[RPC_Server.MaxDistance(3f, CheckParent = true)]
-	private void UnlockWithCode(RPCMessage rpc)
-	{
-		if (!rpc.player.CanInteract() || !IsLocked() || IsCodeEntryBlocked())
-		{
-			return;
-		}
-		string text = rpc.read.String(256, false);
-		if (Interface.CallHook("OnCodeEntered", (object)this, (object)rpc.player, (object)text) != null)
-		{
-			return;
-		}
-		bool flag = text == guestCode;
-		bool flag2 = text == code;
-		if (!(text == code) && (!hasGuestCode || !(text == guestCode)))
-		{
-			if (Time.realtimeSinceStartup > lastWrongTime + 60f)
-			{
-				wrongCodes = 0;
-			}
-			DoEffect(effectDenied.resourcePath);
-			DoEffect(effectShock.resourcePath);
-			rpc.player.Hurt((float)(wrongCodes + 1) * 5f, DamageType.ElectricShock, this, useProtection: false);
-			wrongCodes++;
-			if (wrongCodes > 5)
-			{
-				rpc.player.ShowToast(GameTip.Styles.Red_Normal, blockwarning, false);
-			}
-			if ((float)wrongCodes >= maxFailedAttempts)
-			{
-				using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
-				{
-					flagsUpdateScope.Set(Flags.Reserved11, b: true);
-				}
-				((FacepunchBehaviour)this).Invoke((Action)ClearCodeEntryBlocked, lockoutCooldown);
-			}
-			lastWrongTime = Time.realtimeSinceStartup;
-			return;
-		}
-		SendNetworkUpdate();
-		if (flag2)
-		{
-			if (!whitelistPlayers.Contains(rpc.player.userID))
-			{
-				DoEffect(effectCodeChanged.resourcePath);
-				whitelistPlayers.Add(rpc.player.userID);
-				wrongCodes = 0;
-				UpdateParentBox();
-				MarkGroupUpkeepDirty();
-			}
-			Analytics.Azure.OnCodeLockEntered(rpc.player, this, isGuest: false);
-		}
-		else if (flag && !guestPlayers.Contains(rpc.player.userID))
-		{
-			DoEffect(effectCodeChanged.resourcePath);
-			guestPlayers.Add(rpc.player.userID);
-			UpdateParentBox();
-			MarkGroupUpkeepDirty();
-			Analytics.Azure.OnCodeLockEntered(rpc.player, this, isGuest: true);
-		}
-	}
-
-	public override void PostServerLoad()
-	{
-		base.PostServerLoad();
-		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-		flagsUpdateScope.Set(Flags.Reserved11, b: false);
-	}
-
-	private void UpdateParentBox()
-	{
-		BaseEntity baseEntity = GetParentEntity();
-		if ((Object)(object)baseEntity != (Object)null && baseEntity is DisplayingBoxStorage)
-		{
-			baseEntity.SendNetworkUpdate();
-		}
-	}
-
-	private void MarkGroupUpkeepDirty()
-	{
-		if (GetParentEntity() is DecayEntity decayEntity)
-		{
-			decayEntity.GetBuildingPrivilege()?.RecalculateGroupUpkeep();
-		}
-	}
-
-	void IReskinCallback.OnReskinned(BasePlayer byPlayer)
-	{
-		hasCode = code.Length > 0;
-		hasGuestCode = guestCode.Length > 0;
-	}
-
-	public override void Reskin_Preserve(ref SprayCan.ReskinPreserveInfo preserveInfo)
-	{
-		base.Reskin_Preserve(ref preserveInfo);
-		ref CodeLockPreserveInfo codeLockPreserve = ref preserveInfo.codeLockPreserve;
-		codeLockPreserve.code = code;
-		codeLockPreserve.guestCode = guestCode;
-		codeLockPreserve.isLocked = IsLocked();
-		codeLockPreserve.whitelistPlayers = Pool.Get<List<ulong>>();
-		codeLockPreserve.guestPlayers = Pool.Get<List<ulong>>();
-		codeLockPreserve.whitelistPlayers.AddRange(whitelistPlayers);
-		codeLockPreserve.guestPlayers.AddRange(guestPlayers);
-	}
-
-	public override void Reskin_Restore(ref SprayCan.ReskinPreserveInfo preserveInfo)
-	{
-		base.Reskin_Restore(ref preserveInfo);
-		ref CodeLockPreserveInfo codeLockPreserve = ref preserveInfo.codeLockPreserve;
-		BaseEntity parent = preserveInfo.baseEntityPreserve.parent;
-		parent.SetSlot(Slot.Lock, this);
-		SetParent(parent, parent.GetSlotAnchorName(Slot.Lock));
-		code = codeLockPreserve.code;
-		guestCode = codeLockPreserve.guestCode;
-		using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
-		{
-			flagsUpdateScope.Set(Flags.Locked, codeLockPreserve.isLocked);
-		}
-		whitelistPlayers.AddRange(codeLockPreserve.whitelistPlayers);
-		guestPlayers.AddRange(codeLockPreserve.guestPlayers);
-		Pool.FreeUnmanaged<ulong>(ref codeLockPreserve.whitelistPlayers);
-		Pool.FreeUnmanaged<ulong>(ref codeLockPreserve.guestPlayers);
-	}
-}
-
-
-using System.Collections.Generic;
-
-public struct CodeLockPreserveInfo
-{
-	public string code;
-
-	public string guestCode;
-
-	public bool isLocked;
-
-	public List<ulong> whitelistPlayers;
-
-	public List<ulong> guestPlayers;
 }
 
 

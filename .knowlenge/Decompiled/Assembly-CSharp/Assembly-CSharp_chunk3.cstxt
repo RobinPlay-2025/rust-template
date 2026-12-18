@@ -35,8 +35,6 @@ public class AdventCalendar : BaseCombatEntity
 
 	public static List<AdventCalendar> all = new List<AdventCalendar>();
 
-	public static Dictionary<ulong, List<int>> playerRewardHistory = new Dictionary<ulong, List<int>>();
-
 	public static readonly Phrase CheckLater = new Phrase("adventcalendar.checklater", "You've already claimed today's gift. Come back tomorrow.");
 
 	public static readonly Phrase EventOver = new Phrase("adventcalendar.eventover", "The Advent Calendar event is over. See you next year.");
@@ -133,36 +131,35 @@ public class AdventCalendar : BaseCombatEntity
 
 	public void AwardGift(BasePlayer player)
 	{
-		//IL_00b1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0095: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00b8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00be: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00db: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ea: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ef: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00bd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d9: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00f6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0118: Unknown result type (might be due to invalid IL or missing references)
-		//IL_013d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0142: Unknown result type (might be due to invalid IL or missing references)
+		//IL_011b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0120: Unknown result type (might be due to invalid IL or missing references)
 		if (Interface.CallHook("OnAdventGiftAward", (object)this, (object)player) != null)
 		{
 			return;
 		}
 		DateTime now = DateTime.Now;
-		int num = ((overrideAdventCalendarDay > 0) ? overrideAdventCalendarDay : now.Day) - startDay;
-		if (((overrideAdventCalendarMonth > 0) ? overrideAdventCalendarMonth : now.Month) != startMonth || num < 0 || num >= days.Length)
+		int num = ((overrideAdventCalendarDay > 0) ? overrideAdventCalendarDay : now.Day);
+		int num2 = num - startDay;
+		if (((overrideAdventCalendarMonth > 0) ? overrideAdventCalendarMonth : now.Month) != startMonth || num2 < 0 || num2 >= days.Length)
 		{
 			return;
 		}
-		if (!playerRewardHistory.ContainsKey(player.userID))
-		{
-			playerRewardHistory.Add(player.userID, new List<int>());
-		}
-		playerRewardHistory[player.userID].Add(num);
+		player.State.adventCalendarLastClaimedDay = num;
+		player.DirtyPlayerState();
+		player.SavePlayerState();
 		Effect.server.Run(giftEffect.resourcePath, ((Component)player).transform.position);
 		Effect.server.Run(boxCloseEffect.resourcePath, ((Component)this).transform.position + Vector3.up * 1.5f);
-		DayReward dayReward = days[num];
+		DayReward dayReward = days[num2];
 		ItemAmount[] rewards = dayReward.rewards;
 		if ((int)ConVar.Server.Era != 0 && dayReward.alternativeRewards != null)
 		{
@@ -193,7 +190,8 @@ public class AdventCalendar : BaseCombatEntity
 		{
 			return !(bool)obj;
 		}
-		if (!playerRewardHistory.ContainsKey(player.userID))
+		int adventCalendarLastClaimedDay = player.State.adventCalendarLastClaimedDay;
+		if (adventCalendarLastClaimedDay == 0)
 		{
 			return false;
 		}
@@ -202,16 +200,13 @@ public class AdventCalendar : BaseCombatEntity
 		{
 			return true;
 		}
-		int num = ((overrideAdventCalendarDay > 0) ? overrideAdventCalendarDay : now.Day) - startDay;
-		if (num < 0 || num >= days.Length)
+		int num = ((overrideAdventCalendarDay > 0) ? overrideAdventCalendarDay : now.Day);
+		int num2 = num - startDay;
+		if (num2 < 0 || num2 >= days.Length)
 		{
 			return true;
 		}
-		if (playerRewardHistory[player.userID].Contains(num))
-		{
-			return true;
-		}
-		return false;
+		return adventCalendarLastClaimedDay == num;
 	}
 
 	[RPC_Server]
@@ -4020,6 +4015,8 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 
 	public Transform socketTransform;
 
+	private const int MaxAuthorizedPlayers = 200;
+
 	public const float ServerTickRateSeconds = 0.2f;
 
 	public bool authDirty;
@@ -4227,6 +4224,61 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 		TimeWarning val = TimeWarning.New("AutoTurret.OnRpcMessage", 0);
 		try
 		{
+			if (rpc == 277554898 && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - AddAuthorizeList"));
+				}
+				TimeWarning val2 = TimeWarning.New("AddAuthorizeList", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.CallsPerSecond.Test(277554898u, "AddAuthorizeList", this, player, 10uL))
+						{
+							return true;
+						}
+						if (!RPC_Server.IsVisible.Test(277554898u, "AddAuthorizeList", this, player, 3f))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage rpc2 = rPCMessage;
+							AddAuthorizeList(rpc2);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex)
+					{
+						Debug.LogException(ex);
+						player.Kick("RPC Error in AddAuthorizeList");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
 			if (rpc == 1092560690 && (Object)(object)player != (Object)null)
 			{
 				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
@@ -4258,17 +4310,17 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							rPCMessage.connection = msg.connection;
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
-							RPCMessage rpc2 = rPCMessage;
-							AddSelfAuthorize(rpc2);
+							RPCMessage rpc3 = rPCMessage;
+							AddSelfAuthorize(rpc3);
 						}
 						finally
 						{
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex)
+					catch (Exception ex2)
 					{
-						Debug.LogException(ex);
+						Debug.LogException(ex2);
 						player.Kick("RPC Error in AddSelfAuthorize");
 					}
 				}
@@ -4317,9 +4369,9 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex2)
+					catch (Exception ex3)
 					{
-						Debug.LogException(ex2);
+						Debug.LogException(ex3);
 						player.Kick("RPC Error in AssignToFriend");
 					}
 				}
@@ -4342,6 +4394,10 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 					TimeWarning val3 = TimeWarning.New("Conditions", 0);
 					try
 					{
+						if (!RPC_Server.CallsPerSecond.Test(253307592u, "ClearList", this, player, 1uL))
+						{
+							return true;
+						}
 						if (!RPC_Server.IsVisible.Test(253307592u, "ClearList", this, player, 3f))
 						{
 							return true;
@@ -4360,17 +4416,17 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							rPCMessage.connection = msg.connection;
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
-							RPCMessage rpc3 = rPCMessage;
-							ClearList(rpc3);
+							RPCMessage rpc4 = rPCMessage;
+							ClearList(rpc4);
 						}
 						finally
 						{
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex3)
+					catch (Exception ex4)
 					{
-						Debug.LogException(ex3);
+						Debug.LogException(ex4);
 						player.Kick("RPC Error in ClearList");
 					}
 				}
@@ -4411,17 +4467,17 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							rPCMessage.connection = msg.connection;
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
-							RPCMessage rpc4 = rPCMessage;
-							FlipAim(rpc4);
+							RPCMessage rpc5 = rPCMessage;
+							FlipAim(rpc5);
 						}
 						finally
 						{
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex4)
+					catch (Exception ex5)
 					{
-						Debug.LogException(ex4);
+						Debug.LogException(ex5);
 						player.Kick("RPC Error in FlipAim");
 					}
 				}
@@ -4462,17 +4518,17 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							rPCMessage.connection = msg.connection;
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
-							RPCMessage rpc5 = rPCMessage;
-							RemoveSelfAuthorize(rpc5);
+							RPCMessage rpc6 = rPCMessage;
+							RemoveSelfAuthorize(rpc6);
 						}
 						finally
 						{
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex5)
+					catch (Exception ex6)
 					{
-						Debug.LogException(ex5);
+						Debug.LogException(ex6);
 						player.Kick("RPC Error in RemoveSelfAuthorize");
 					}
 				}
@@ -4521,9 +4577,9 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex6)
+					catch (Exception ex7)
 					{
-						Debug.LogException(ex6);
+						Debug.LogException(ex7);
 						player.Kick("RPC Error in Server_AdminUpdateIdentifier");
 					}
 				}
@@ -4564,17 +4620,17 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							rPCMessage.connection = msg.connection;
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
-							RPCMessage rpc6 = rPCMessage;
-							SERVER_AttackAll(rpc6);
+							RPCMessage rpc7 = rPCMessage;
+							SERVER_AttackAll(rpc7);
 						}
 						finally
 						{
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex7)
+					catch (Exception ex8)
 					{
-						Debug.LogException(ex7);
+						Debug.LogException(ex8);
 						player.Kick("RPC Error in SERVER_AttackAll");
 					}
 				}
@@ -4615,17 +4671,17 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							rPCMessage.connection = msg.connection;
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
-							RPCMessage rpc7 = rPCMessage;
-							SERVER_Peacekeeper(rpc7);
+							RPCMessage rpc8 = rPCMessage;
+							SERVER_Peacekeeper(rpc8);
 						}
 						finally
 						{
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex8)
+					catch (Exception ex9)
 					{
-						Debug.LogException(ex8);
+						Debug.LogException(ex9);
 						player.Kick("RPC Error in SERVER_Peacekeeper");
 					}
 				}
@@ -4682,9 +4738,9 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex9)
+					catch (Exception ex10)
 					{
-						Debug.LogException(ex9);
+						Debug.LogException(ex10);
 						player.Kick("RPC Error in SERVER_RequestOpenRCPanel");
 					}
 				}
@@ -4733,9 +4789,9 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 							((IDisposable)val3)?.Dispose();
 						}
 					}
-					catch (Exception ex10)
+					catch (Exception ex11)
 					{
-						Debug.LogException(ex10);
+						Debug.LogException(ex11);
 						player.Kick("RPC Error in Server_SetID");
 					}
 				}
@@ -5556,6 +5612,7 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 
 	[RPC_Server]
 	[RPC_Server.IsVisible(3f)]
+	[RPC_Server.CallsPerSecond(1uL)]
 	private void ClearList(RPCMessage rpc)
 	{
 		BasePlayer player = rpc.player;
@@ -5584,6 +5641,49 @@ public class AutoTurret : ContainerIOEntity, IRemoteControllable, IHostileWarnin
 				SendNetworkUpdate();
 				Interface.CallHook("OnTurretAssigned", (object)this, (object)num, (object)msg.player);
 			}
+		}
+	}
+
+	[RPC_Server]
+	[RPC_Server.IsVisible(3f)]
+	[RPC_Server.CallsPerSecond(10uL)]
+	private void AddAuthorizeList(RPCMessage rpc)
+	{
+		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
+		if (!rpc.player.CanInteract() || !CanChangeSettings(rpc.player))
+		{
+			return;
+		}
+		RepeatedElementLimitScope val = rpc.read.UseRepeatedElementLimit(100);
+		try
+		{
+			Whitelist val2 = rpc.read.Proto<Whitelist>((Whitelist)null);
+			try
+			{
+				foreach (ulong user in val2.users)
+				{
+					if (AtMaxAuthCapacity())
+					{
+						break;
+					}
+					if (user != 0L && !IsAuthed(user))
+					{
+						Analytics.Azure.OnEntityAuthChanged(this, rpc.player, authorizedPlayers, "added", user);
+						authorizedPlayers.Add(user);
+						UpdateMaxAuthCapacity();
+					}
+				}
+				SendNetworkUpdate();
+			}
+			finally
+			{
+				((IDisposable)val2)?.Dispose();
+			}
+		}
+		finally
+		{
+			((IDisposable)(RepeatedElementLimitScope)(ref val)/*cast due to .constrained prefix*/).Dispose();
 		}
 	}
 
@@ -20480,6 +20580,23 @@ public class BaseEntity : BaseNetworkable, IOnParentSpawning, IPrefabPreProcess
 	}
 
 	[PoolAnalyzerNonCaching]
+	public void ClientRPC(RpcTarget target, ulong arg1, float arg2, uint arg3, ReadOnlySpan<byte> arg4)
+	{
+		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+		if (((BaseNetwork)Net.sv).IsConnected() && net != null)
+		{
+			GetRpcTargetNetworkGroup(ref target);
+			NetWrite val = ClientRPCStart(target.Function);
+			val.UInt64(arg1);
+			val.Float(arg2);
+			val.UInt32(arg3);
+			val.Bytes(arg4);
+			ClientRPCSend(val, target.Connections);
+			FreeRPCTarget(target);
+		}
+	}
+
+	[PoolAnalyzerNonCaching]
 	public void ClientRPC(RpcTarget target, EntityIdList arg1)
 	{
 		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
@@ -20582,6 +20699,22 @@ public class BaseEntity : BaseNetworkable, IOnParentSpawning, IPrefabPreProcess
 			NetWrite val = ClientRPCStart(target.Function);
 			val.Int32(arg1);
 			val.EntityID(arg2);
+			ClientRPCSend(val, target.Connections);
+			FreeRPCTarget(target);
+		}
+	}
+
+	[PoolAnalyzerNonCaching]
+	public void ClientRPC(RpcTarget target, NetworkableId arg1, uint arg2)
+	{
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+		if (((BaseNetwork)Net.sv).IsConnected() && net != null)
+		{
+			GetRpcTargetNetworkGroup(ref target);
+			NetWrite val = ClientRPCStart(target.Function);
+			val.EntityID(arg1);
+			val.UInt32(arg2);
 			ClientRPCSend(val, target.Connections);
 			FreeRPCTarget(target);
 		}
@@ -21047,6 +21180,22 @@ public class BaseEntity : BaseNetworkable, IOnParentSpawning, IPrefabPreProcess
 	}
 
 	[PoolAnalyzerNonCaching]
+	public void ClientRPC(RpcTarget target, int arg1, ulong arg2, uint arg3)
+	{
+		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
+		if (((BaseNetwork)Net.sv).IsConnected() && net != null)
+		{
+			GetRpcTargetNetworkGroup(ref target);
+			NetWrite val = ClientRPCStart(target.Function);
+			val.Int32(arg1);
+			val.UInt64(arg2);
+			val.UInt32(arg3);
+			ClientRPCSend(val, target.Connections);
+			FreeRPCTarget(target);
+		}
+	}
+
+	[PoolAnalyzerNonCaching]
 	public void ClientRPC(RpcTarget target, bool arg1, bool arg2)
 	{
 		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
@@ -21425,6 +21574,24 @@ public class BaseEntity : BaseNetworkable, IOnParentSpawning, IPrefabPreProcess
 			GetRpcTargetNetworkGroup(ref target);
 			NetWrite val = ClientRPCStart(target.Function);
 			val.Proto<SpectateTeamInfo>(arg1);
+			ClientRPCSend(val, target.Connections);
+			FreeRPCTarget(target);
+		}
+	}
+
+	[PoolAnalyzerNonCaching]
+	public void ClientRPC(RpcTarget target, float arg1, uint arg2, ReadOnlySpan<byte> arg3, uint arg4, ReadOnlySpan<byte> arg5)
+	{
+		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
+		if (((BaseNetwork)Net.sv).IsConnected() && net != null)
+		{
+			GetRpcTargetNetworkGroup(ref target);
+			NetWrite val = ClientRPCStart(target.Function);
+			val.Float(arg1);
+			val.UInt32(arg2);
+			val.Bytes(arg3);
+			val.UInt32(arg4);
+			val.Bytes(arg5);
 			ClientRPCSend(val, target.Connections);
 			FreeRPCTarget(target);
 		}
@@ -26237,8 +26404,8 @@ public class BaseGameMode : BaseEntity
 
 	private void DeleteEntities()
 	{
-		//IL_0099: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
 		if ((Object)(object)SingletonComponent<ServerMgr>.Instance == (Object)null || !SingletonComponent<ServerMgr>.Instance.runFrameUpdate)
 		{
 			((FacepunchBehaviour)this).Invoke((Action)DeleteEntities, 5f);
@@ -26250,19 +26417,7 @@ public class BaseGameMode : BaseEntity
 			{
 				if ((monument.IsSafeZone || monument.Type == MonumentType.Town) && !safeZone)
 				{
-					List<BaseEntity> list = new List<BaseEntity>();
-					Vis.Entities(new OBB(((Component)monument).transform, monument.Bounds), list, -1, (QueryTriggerInteraction)2);
-					foreach (BaseEntity item in list)
-					{
-						if (item is HumanNPC || item is NPCAutoTurret || item is Marketplace)
-						{
-							item.Kill();
-						}
-						else if (!missionSystem && item is NPCSimpleMissionProvider)
-						{
-							item.Kill();
-						}
-					}
+					DeleteSafeZoneEntities(new OBB(((Component)monument).transform, monument.Bounds));
 					NPCSpawner[] componentsInChildren = ((Component)monument).GetComponentsInChildren<NPCSpawner>();
 					for (int i = 0; i < componentsInChildren.Length; i++)
 					{
@@ -26283,6 +26438,7 @@ public class BaseGameMode : BaseEntity
 				}
 			}
 		}
+		DeleteFloatingCityEntities();
 		BaseNetworkable[] array = BaseNetworkable.serverEntities.ToArray();
 		foreach (BaseNetworkable baseNetworkable in array)
 		{
@@ -26290,11 +26446,8 @@ public class BaseGameMode : BaseEntity
 			{
 				baseNetworkable.Kill();
 			}
-			if (!missionSystem && baseNetworkable is NPCMissionProvider)
-			{
-				baseNetworkable.Kill();
-			}
 		}
+		DeleteMissionProviders();
 		if (mlrs || !((Object)(object)SingletonComponent<SpawnHandler>.Instance != (Object)null))
 		{
 			return;
@@ -26307,6 +26460,73 @@ public class BaseGameMode : BaseEntity
 			{
 				SingletonComponent<SpawnHandler>.Instance.SpawnIndividuals.RemoveAt(j);
 				j--;
+			}
+		}
+	}
+
+	public void OnDeepSeaSpawned()
+	{
+		DeleteFloatingCityEntities();
+		DeleteMissionProviders();
+	}
+
+	private void DeleteFloatingCityEntities()
+	{
+		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+		if (safeZone)
+		{
+			return;
+		}
+		Enumerator<DeepSeaFloatingCity> enumerator = DeepSeaManager.ServerFloatingCities.GetEnumerator();
+		try
+		{
+			while (enumerator.MoveNext())
+			{
+				DeepSeaFloatingCity current = enumerator.Current;
+				DeleteSafeZoneEntities(current.WorldSpaceBounds());
+			}
+		}
+		finally
+		{
+			((IDisposable)enumerator/*cast due to .constrained prefix*/).Dispose();
+		}
+	}
+
+	private void DeleteSafeZoneEntities(OBB area)
+	{
+		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+		PooledList<BaseEntity> val = Pool.Get<PooledList<BaseEntity>>();
+		try
+		{
+			Vis.Entities(area, (List<BaseEntity>)(object)val, -1, (QueryTriggerInteraction)2);
+			foreach (BaseEntity item in (List<BaseEntity>)(object)val)
+			{
+				if (item is HumanNPC || item is NPCAutoTurret || item is Marketplace)
+				{
+					item.Kill();
+				}
+			}
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+	}
+
+	private void DeleteMissionProviders()
+	{
+		if (missionSystem)
+		{
+			return;
+		}
+		IMissionProvider[] array = ((IEnumerable<IMissionProvider>)NPCTalking.serverMissionProviders).ToArray();
+		foreach (IMissionProvider missionProvider in array)
+		{
+			if (!(missionProvider is TutorialNPC) && missionProvider is BaseEntity baseEntity)
+			{
+				baseEntity.Kill();
 			}
 		}
 	}

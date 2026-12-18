@@ -1,4 +1,69 @@
 using System;
+using Facepunch;
+using ProtoBuf;
+using UnityEngine;
+
+public class LockedByEntCrate : LootContainer
+{
+	[NonSerialized]
+	public BaseEntity lockingEnt;
+
+	public override void Save(SaveInfo info)
+	{
+		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+		base.Save(info);
+		if (info.forDisk && lockingEnt.IsValid())
+		{
+			info.msg.lockedByEntCrate = Pool.Get<LockedByEntCrate>();
+			info.msg.lockedByEntCrate.lockingEntId = lockingEnt.net.ID;
+		}
+	}
+
+	public override void Load(LoadInfo info)
+	{
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+		base.Load(info);
+		if (info.fromDisk && info.msg.lockedByEntCrate != null && info.msg.lockedByEntCrate.lockingEntId != default(NetworkableId))
+		{
+			lockingEnt = BaseNetworkable.serverEntities.Find(info.msg.lockedByEntCrate.lockingEntId) as BaseEntity;
+			SetLockingEnt(lockingEnt);
+		}
+	}
+
+	public void SetLockingEnt(BaseEntity ent)
+	{
+		((FacepunchBehaviour)this).CancelInvoke((Action)Think);
+		SetLocked(isLocked: false);
+		lockingEnt = ent;
+		if ((Object)(object)lockingEnt != (Object)null)
+		{
+			((FacepunchBehaviour)this).InvokeRepeating((Action)Think, Random.Range(0f, 1f), 1f);
+			SetLocked(isLocked: true);
+		}
+	}
+
+	public void SetLocked(bool isLocked)
+	{
+		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
+		flagsUpdateScope.Set(Flags.OnFire, isLocked);
+		flagsUpdateScope.Set(Flags.Locked, isLocked);
+	}
+
+	public void Think()
+	{
+		if ((Object)(object)lockingEnt == (Object)null && IsLocked())
+		{
+			SetLockingEnt(null);
+		}
+	}
+}
+
+
+using System;
 using System.Collections.Generic;
 using System.Text;
 using ConVar;
@@ -5293,6 +5358,12 @@ public class TravellingVendorSounds : MonoBehaviour
 }
 
 
+public class TravellingVendorTurret : NPCAutoTurret
+{
+	protected override bool HostilityRequiresSafeZonesEnabled => false;
+}
+
+
 using UnityEngine;
 
 public class TravellingVendorVisuals : VehicleChassisVisuals<TravellingVendor>, IClientComponent
@@ -6339,6 +6410,7 @@ public class WipeTimerScreen : MonoBehaviour
 using System;
 using System.Collections.Generic;
 using ConVar;
+using Facepunch;
 using Rust;
 using UnityEngine;
 
@@ -6397,15 +6469,20 @@ public abstract class BaseModifiers<T> : EntityComponent<T> where T : BaseCombat
 
 	protected void Add(ModifierDefintion def, float effectScale = 1f, float durationScale = 1f)
 	{
-		Modifier modifier = new Modifier();
+		Modifier modifier = Pool.Get<Modifier>();
 		modifier.Init(def.type, def.source, def.value * effectScale, def.duration * durationScale, def.duration * durationScale);
 		Add(modifier);
 	}
 
 	protected void Add(Modifier modifier)
 	{
+		if (All.Contains(modifier))
+		{
+			return;
+		}
 		if (!CanAdd(modifier))
 		{
+			Pool.Free<Modifier>(ref modifier);
 			return;
 		}
 		int maxModifierCount = GetMaxModifierCount(modifier);
@@ -6414,6 +6491,7 @@ public abstract class BaseModifiers<T> : EntityComponent<T> where T : BaseCombat
 			Modifier shortestLifeModifier = GetShortestLifeModifier(modifier.Type, modifier.Source);
 			if (shortestLifeModifier == null)
 			{
+				Pool.Free<Modifier>(ref modifier);
 				return;
 			}
 			Remove(shortestLifeModifier);
@@ -6454,10 +6532,6 @@ public abstract class BaseModifiers<T> : EntityComponent<T> where T : BaseCombat
 
 	private bool CanAdd(Modifier modifier)
 	{
-		if (All.Contains(modifier))
-		{
-			return false;
-		}
 		if (modifier.HasNegativeSource() && (Object)(object)owner != (Object)null && owner is BasePlayer basePlayer && basePlayer.IsGod())
 		{
 			return false;
@@ -6554,11 +6628,17 @@ public abstract class BaseModifiers<T> : EntityComponent<T> where T : BaseCombat
 				totalValues.Remove(toRemove.Type);
 			}
 			SetDirty(flag: true);
+			Pool.Free<Modifier>(ref toRemove);
 		}
 	}
 
 	public void RemoveAll()
 	{
+		for (int i = 0; i < All.Count; i++)
+		{
+			Modifier modifier = All[i];
+			Pool.Free<Modifier>(ref modifier);
+		}
 		All.Clear();
 		totalValues.Clear();
 		sourceCounts.Clear();
@@ -6605,20 +6685,20 @@ public abstract class BaseModifiers<T> : EntityComponent<T> where T : BaseCombat
 
 	public void SetValue(Modifier.ModifierSource source, Modifier.ModifierType type, float value)
 	{
-		Modifier modifier = new Modifier();
-		bool flag = false;
+		Modifier modifier = null;
 		foreach (Modifier item in All)
 		{
 			if (item != null && item.Source == source && item.Type == type)
 			{
-				modifier.Init(item.Type, item.Source, value, item.Duration, item.TimeRemaining);
-				flag = true;
+				modifier = item;
 				break;
 			}
 		}
-		if (flag)
+		if (modifier != null)
 		{
-			Add(modifier);
+			Modifier modifier2 = Pool.Get<Modifier>();
+			modifier2.Init(modifier.Type, modifier.Source, value, modifier.Duration, modifier.TimeRemaining);
+			Add(modifier2);
 		}
 	}
 
@@ -6652,6 +6732,7 @@ public abstract class BaseModifiers<T> : EntityComponent<T> where T : BaseCombat
 	{
 		if (!Application.isQuitting)
 		{
+			RemoveAll();
 			owner = null;
 		}
 	}
@@ -6775,7 +6856,7 @@ public class HorseModifiers : BaseModifiers<RidableHorse>
 		{
 			if (modifier2 != null && (!fromDisk || modifier2.source != 2))
 			{
-				Modifier modifier = new Modifier();
+				Modifier modifier = Pool.Get<Modifier>();
 				modifier.Init((Modifier.ModifierType)modifier2.type, (Modifier.ModifierSource)modifier2.source, modifier2.value, modifier2.duration, modifier2.timeRemaining);
 				Add(modifier);
 			}
@@ -6836,7 +6917,7 @@ using Development.Attributes;
 using Facepunch;
 using ProtoBuf;
 
-public class Modifier
+public class Modifier : IPooled
 {
 	public enum ModifierType
 	{
@@ -6965,6 +7046,20 @@ public class Modifier
 		Duration = duration;
 		Expired = false;
 		TimeRemaining = remaining;
+	}
+
+	public void EnterPool()
+	{
+		Type = ModifierType.Wood_Yield;
+		Source = ModifierSource.Tea;
+		Value = 1f;
+		Duration = 10f;
+		TimeRemaining = 0.0;
+		Expired = false;
+	}
+
+	public void LeavePool()
+	{
 	}
 
 	public void Tick(BaseCombatEntity ownerEntity, double delta)
@@ -9023,6 +9118,11 @@ public class ChildAnimatorSubSystem : AnimationSubSystem
 	[SerializeField]
 	[Range(0f, 1f)]
 	protected float Weight;
+
+	[Tooltip("Weight the controller starts at before fading in, just above zero lets animation events on its first frame fire")]
+	[SerializeField]
+	[Range(0f, 1f)]
+	protected float InitialWeight;
 }
 
 
@@ -12803,6 +12903,8 @@ public class ResourceEntity : BaseEntity
 
 	protected ResourceDispenser resourceDispenser;
 
+	private const float MinHeightAboveTerrain = 0.1f;
+
 	[NonSerialized]
 	protected bool isKilled;
 
@@ -12857,6 +12959,17 @@ public class ResourceEntity : BaseEntity
 
 	protected virtual void OnHealthChanged()
 	{
+	}
+
+	public static bool IsAboveTerrain(Vector3 worldPos)
+	{
+		//IL_000d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+		if (!((Object)(object)TerrainMeta.HeightMap == (Object)null))
+		{
+			return worldPos.y >= TerrainMeta.HeightMap.GetHeight(worldPos) + 0.1f;
+		}
+		return true;
 	}
 
 	public override void OnAttacked(HitInfo info)
@@ -13285,6 +13398,12 @@ public class StagedResourceEntity : ResourceEntity
 		return stages.Length - 1;
 	}
 
+	public override void OnDied(HitInfo info)
+	{
+		isKilled = true;
+		Kill(DestroyMode.Gib);
+	}
+
 	private StagedDestructionEntityInfo GetInfo()
 	{
 		if (cachedInfo != null)
@@ -13398,29 +13517,18 @@ public class TreeMarkerData : PrefabAttribute, IServerComponent
 
 	public float HotspotPadding;
 
-	private const float MinHeightAboveTerrain = 0.1f;
+	public const int RecentMarkerCount = 4;
 
 	protected override Type GetIndexedType()
 	{
 		return typeof(TreeMarkerData);
 	}
 
-	public static bool IsAboveTerrain(Vector3 worldPos)
-	{
-		//IL_000d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
-		if (!((Object)(object)TerrainMeta.HeightMap == (Object)null))
-		{
-			return worldPos.y >= TerrainMeta.HeightMap.GetHeight(worldPos) + 0.1f;
-		}
-		return true;
-	}
-
 	private bool IsMarkerAboveTerrain(int index, Transform tree)
 	{
 		//IL_000d: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		return IsAboveTerrain(tree.TransformPoint(Markers[index].LocalPosition));
+		return ResourceEntity.IsAboveTerrain(tree.TransformPoint(Markers[index].LocalPosition));
 	}
 
 	private bool IsValidMarker(int index, Transform tree)
@@ -13432,43 +13540,54 @@ public class TreeMarkerData : PrefabAttribute, IServerComponent
 		return false;
 	}
 
-	public bool TryGetNearbyPoint(Vector3 fromWorldPos, TreeEntity hitEntity, ref int ignoreIndex, out Vector3 point, out Vector3 normal)
+	private static void RememberMarker(int[] recentIndices, int index)
 	{
-		//IL_0094: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0095: Unknown result type (might be due to invalid IL or missing references)
+		int num = Array.IndexOf(recentIndices, index);
+		for (int num2 = ((num >= 0) ? num : (recentIndices.Length - 1)); num2 > 0; num2--)
+		{
+			recentIndices[num2] = recentIndices[num2 - 1];
+		}
+		recentIndices[0] = index;
+	}
+
+	public bool TryGetNearbyPoint(Vector3 fromWorldPos, TreeEntity hitEntity, int[] recentIndices, out Vector3 point, out Vector3 normal)
+	{
 		//IL_009a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00dc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0100: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0195: Unknown result type (might be due to invalid IL or missing references)
-		//IL_019d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0173: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0187: Unknown result type (might be due to invalid IL or missing references)
-		//IL_018c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0062: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0067: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0081: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0089: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00df: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ef: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0105: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0107: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0109: Unknown result type (might be due to invalid IL or missing references)
+		//IL_010e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01c1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01c9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b8: Unknown result type (might be due to invalid IL or missing references)
 		int num = Markers.Length;
 		Transform transform = ((Component)hitEntity).transform;
-		if (ignoreIndex != -1 && ProcessAngleChecks)
+		int num2 = recentIndices[0];
+		if (num2 != -1 && ProcessAngleChecks)
 		{
 			for (int i = 1; i <= num; i++)
 			{
-				int num2 = (ignoreIndex + i) % num;
-				if (IsMarkerAboveTerrain(num2, transform))
+				int num3 = (num2 + i) % num;
+				if (IsMarkerAboveTerrain(num3, transform))
 				{
-					ignoreIndex = num2;
-					point = Markers[num2].LocalPosition;
-					normal = Markers[num2].LocalNormal;
+					RememberMarker(recentIndices, num3);
+					point = Markers[num3].LocalPosition;
+					normal = Markers[num3].LocalNormal;
 					return true;
 				}
 			}
@@ -13476,36 +13595,42 @@ public class TreeMarkerData : PrefabAttribute, IServerComponent
 			normal = default(Vector3);
 			return false;
 		}
-		int num3 = Random.Range(0, num);
+		int num4 = Random.Range(0, num);
 		Vector3 val = transform.InverseTransformPoint(fromWorldPos);
-		float num4 = float.MaxValue;
-		int num5 = -1;
+		float num5 = float.MaxValue;
+		int num6 = -1;
 		for (int j = 0; j < num; j++)
 		{
-			int num6 = (num3 + j) % num;
-			if (num6 != ignoreIndex && IsValidMarker(num6, transform))
+			int num7 = (num4 + j) % num;
+			if (Array.IndexOf(recentIndices, num7) < 0 && IsValidMarker(num7, transform))
 			{
-				Vector3 val2 = Markers[num6].LocalPosition;
+				Vector3 val2 = Markers[num7].LocalPosition;
 				val2.y = Mathf.Lerp(val2.y, val.y, 0.5f);
 				Vector3 val3 = val2 - val;
 				float sqrMagnitude = ((Vector3)(ref val3)).sqrMagnitude;
 				sqrMagnitude *= Random.Range(0.95f, 1.05f);
-				if (sqrMagnitude < num4)
+				if (sqrMagnitude < num5)
 				{
-					num4 = sqrMagnitude;
-					num5 = num6;
+					num5 = sqrMagnitude;
+					num6 = num7;
 				}
 			}
 		}
-		if (num5 == -1 && ignoreIndex != -1 && IsValidMarker(ignoreIndex, transform))
+		int num8 = recentIndices.Length - 1;
+		while (num6 == -1 && num8 >= 0)
 		{
-			num5 = ignoreIndex;
+			int num9 = recentIndices[num8];
+			if (num9 != -1 && IsValidMarker(num9, transform))
+			{
+				num6 = num9;
+			}
+			num8--;
 		}
-		if (num5 > -1)
+		if (num6 > -1)
 		{
-			ignoreIndex = num5;
-			point = Markers[num5].LocalPosition;
-			normal = Markers[num5].LocalNormal;
+			RememberMarker(recentIndices, num6);
+			point = Markers[num6].LocalPosition;
+			normal = Markers[num6].LocalNormal;
 			return true;
 		}
 		point = default(Vector3);
@@ -17183,6 +17308,74 @@ public interface ISculptable
 }
 
 
+using UnityEngine;
+
+public interface ISculptableRockDisplay
+{
+	MeshFilter[] LodFilters { get; }
+
+	LODGroup LodGroup { get; }
+
+	bool InWorldSpace { get; }
+
+	void OnCarveShown();
+}
+
+
+using UnityEngine;
+
+public class ItemModSculptableRock : ItemModAssociatedEntity<SculptableRockCarving>
+{
+	protected override bool AllowNullParenting => true;
+
+	protected override void OnAssociatedItemCreated(SculptableRockCarving carving)
+	{
+		base.OnAssociatedItemCreated(carving);
+		carving.limitNetworking = true;
+	}
+
+	public override void OnChanged(Item item)
+	{
+		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
+		base.OnChanged(item);
+		if (item.isServer && item.instanceData != null && item.GetHeldEntity() is SculptableRock sculptableRock)
+		{
+			sculptableRock.Carving = new EntityRef<SculptableRockCarving>(item.instanceData.subEntity);
+		}
+	}
+
+	public override void OnParentChanged(Item item)
+	{
+		base.OnParentChanged(item);
+		if (item.isServer && ItemModAssociatedEntity<SculptableRockCarving>.GetAssociatedEntity(item, out var result))
+		{
+			if (result.OwnerID == 0L && result.GetParentEntity() is BasePlayer basePlayer)
+			{
+				result.OwnerID = basePlayer.userID;
+			}
+			NetworkOnceHeld(result);
+		}
+	}
+
+	public override void OnMovedToWorld(Item item)
+	{
+		base.OnMovedToWorld(item);
+		if (item.isServer && ItemModAssociatedEntity<SculptableRockCarving>.GetAssociatedEntity(item, out var result))
+		{
+			NetworkOnceHeld(result);
+		}
+	}
+
+	private static void NetworkOnceHeld(SculptableRockCarving carving)
+	{
+		if (carving.limitNetworking && (Object)(object)carving.GetParentEntity() != (Object)null)
+		{
+			carving.limitNetworking = false;
+		}
+	}
+}
+
+
 using System;
 using Development.Attributes;
 using Facepunch;
@@ -17299,6 +17492,449 @@ public static class SculptFormat
 	public static Sculpt LoadDisposableSculptFromStorage(byte[] encoded)
 	{
 		return LoadDisposableSculptFromStorage(new ArraySegment<byte>(encoded));
+	}
+}
+
+
+public enum SculptProtectionShape
+{
+	Inset,
+	Capsule,
+	Box
+}
+
+
+using Unity.Mathematics;
+using UnityEngine;
+
+[CreateAssetMenu(menuName = "Rust/Sculpting/Sculpt SDF", fileName = "sculpt.sdf")]
+public class SculptSdfAsset : ScriptableObject
+{
+	public Vector3Int Resolution = new Vector3Int(32, 32, 32);
+
+	public Vector3 GridOffset;
+
+	public float GridScale = 0.005f;
+
+	[Tooltip("How far below the original surface a carve may reach, as a fraction of the model's smallest half-thickness")]
+	[Range(0f, 1f)]
+	public float MaxCarveDepth = 0.5f;
+
+	[Tooltip("What carving can never go below: the model inset by Max Carve Depth, or a capsule or box about that inset's size along its longest axis")]
+	public SculptProtectionShape ProtectionShape;
+
+	[HideInInspector]
+	public byte[] DefaultField;
+
+	[HideInInspector]
+	public byte[] ProtectionField;
+
+	[HideInInspector]
+	public int3 FloodFillSeed;
+
+	[HideInInspector]
+	public float CarveLimit;
+
+	[HideInInspector]
+	public Texture3D DepthTexture;
+
+	public Mesh SourceMesh;
+
+	[Tooltip("The same model as Source Mesh, placed and scaled the way third person and the dropped world model show it")]
+	public Mesh WorldMesh;
+
+	[Tooltip("How many mip levels finer the grid is than all but the viewmodel's rock need: third person and the dropped world model draw the carve that many mips down, and the viewmodel's hands feel it at that size")]
+	[Range(0f, 2f)]
+	public int DetailMips;
+
+	[HideInInspector]
+	public Vector3 WorldPosition;
+
+	[HideInInspector]
+	public Quaternion WorldRotation = Quaternion.identity;
+
+	[HideInInspector]
+	public float WorldScale = 1f;
+
+	public bool IsBaked
+	{
+		get
+		{
+			if (DefaultField != null && DefaultField.Length == CellCount && ProtectionField != null)
+			{
+				return ProtectionField.Length == CellCount;
+			}
+			return false;
+		}
+	}
+
+	public int CellCount => ((Vector3Int)(ref Resolution)).x * ((Vector3Int)(ref Resolution)).y * ((Vector3Int)(ref Resolution)).z;
+
+	public float3 ModelOriginInGrid => float3.op_Implicit(new int3(((Vector3Int)(ref Resolution)).x, ((Vector3Int)(ref Resolution)).y, ((Vector3Int)(ref Resolution)).z)) * 0.5f + float3.op_Implicit(GridOffset);
+}
+
+
+using System;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using ConVar;
+using Facepunch;
+using Network;
+using UnityEngine;
+
+public class SculptableRock : BaseMelee, ISculptableRockDisplay
+{
+	[Header("Sculptable Rock")]
+	[SerializeField]
+	private MeshFilter[] worldMeshFilters;
+
+	[SerializeField]
+	private LODGroup worldLodGroup;
+
+	private EntityRef<SculptableRockCarving> __sync_Carving;
+
+	private static string SavedCarvePath => Server.GetServerFolder("sculptablerocks");
+
+	[Sync(Autosave = true)]
+	public EntityRef<SculptableRockCarving> Carving
+	{
+		[CompilerGenerated]
+		get
+		{
+			return __sync_Carving;
+		}
+		[CompilerGenerated]
+		set
+		{
+			if (!IsSyncVarEqual(__sync_Carving, value))
+			{
+				__sync_Carving = value;
+				byte nameID = __GetWeaverID("Carving");
+				QueueSyncVar(nameID);
+			}
+		}
+	}
+
+	MeshFilter[] ISculptableRockDisplay.LodFilters => worldMeshFilters;
+
+	LODGroup ISculptableRockDisplay.LodGroup => worldLodGroup;
+
+	bool ISculptableRockDisplay.InWorldSpace => true;
+
+	[ServerVar(ServerAdmin = true, Help = "Lists the carves saved with sculptablerock.savesculptable")]
+	public static void ListSavedSculptables(Arg arg)
+	{
+		BaseSculpture.ReplyWithSculptFiles(arg, SavedCarvePath, "Sculptable rocks");
+	}
+
+	[ServerVar(ServerAdmin = true, Help = "Saves the carve of the sculptable rock in your hands to a file: sculptablerock.savesculptable <name>")]
+	public static void SaveSculptable(Arg arg)
+	{
+		if (TryGetHeldCarving(arg, out var carving) && BaseSculpture.TryGetSculptFilePath(arg, SavedCarvePath, out var path))
+		{
+			byte[] array = carving.ServerGetSculpt();
+			if (array == null)
+			{
+				arg.ReplyWith("[SCULPTING] The rock in your hands hasn't been carved, so there is nothing to save");
+				return;
+			}
+			File.WriteAllBytes(path, array);
+			arg.ReplyWith("[SCULPTING] Saved to " + path.Replace('\\', '/'));
+		}
+	}
+
+	[ServerVar(ClientAdmin = true, Help = "Loads a saved carve onto the sculptable rock in your hands: sculptablerock.loadsculptable <name>")]
+	public static void LoadSculptable(Arg arg)
+	{
+		if (!TryGetHeldCarving(arg, out var carving) || !BaseSculpture.TryGetSculptFilePath(arg, SavedCarvePath, out var path))
+		{
+			return;
+		}
+		if (!File.Exists(path))
+		{
+			arg.ReplyWith("[SCULPTING] No saved carve at " + path.Replace('\\', '/') + ", see sculptablerock.listsavedsculptables");
+			return;
+		}
+		if (new FileInfo(path).Length > 655360)
+		{
+			arg.ReplyWith("[SCULPTING] That file is too big to be a rock's carve");
+			return;
+		}
+		byte[] array = File.ReadAllBytes(path);
+		if (!carving.FitsSculpt(array))
+		{
+			arg.ReplyWith("[SCULPTING] That file isn't a carve of this kind of rock");
+		}
+		else if (!carving.ServerApplySculpt(arg.Player(), new ArraySegment<byte>(array)))
+		{
+			arg.ReplyWith("[SCULPTING] The rock in your hands can't be carved right now");
+		}
+		else
+		{
+			arg.ReplyWith("[SCULPTING] Loaded " + Path.GetFileName(path) + " onto the rock in your hands");
+		}
+	}
+
+	private static bool TryGetHeldCarving(Arg arg, out SculptableRockCarving carving)
+	{
+		BasePlayer basePlayer = arg.Player();
+		SculptableRock sculptableRock = (((Object)(object)basePlayer != (Object)null) ? (basePlayer.GetHeldEntity() as SculptableRock) : null);
+		carving = (((Object)(object)sculptableRock != (Object)null) ? sculptableRock.Carving.Get(serverside: true) : null);
+		if ((Object)(object)carving == (Object)null)
+		{
+			arg.ReplyWith("[SCULPTING] Hold a sculptable rock in your hands first");
+		}
+		return (Object)(object)carving != (Object)null;
+	}
+
+	void ISculptableRockDisplay.OnCarveShown()
+	{
+	}
+
+	protected override bool WriteSyncVar(byte id, NetWrite writer)
+	{
+		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		if (id == 0)
+		{
+			if (Global.developer > 2)
+			{
+				NetworkableId iD = net.ID;
+				Debug.Log((object)("SyncVar Writing: Carving for " + ((object)(NetworkableId)(ref iD)/*cast due to .constrained prefix*/).ToString()));
+			}
+			SyncVarNetWrite(writer, __sync_Carving);
+			return true;
+		}
+		return base.WriteSyncVar(id, writer);
+	}
+
+	protected override bool OnSyncVar(byte id, NetRead reader, bool fromAutoSave = false)
+	{
+		if (id == 0)
+		{
+			try
+			{
+				_ = __sync_Carving;
+				EntityRef<SculptableRockCarving> _sync_Carving = reader.EntityRef<SculptableRockCarving>();
+				__sync_Carving = _sync_Carving;
+			}
+			catch (Exception ex)
+			{
+				Debug.LogException(ex);
+			}
+			return true;
+		}
+		return base.OnSyncVar(id, reader, fromAutoSave);
+	}
+
+	private byte __GetWeaverID(string propertyName)
+	{
+		if (propertyName == "Carving")
+		{
+			return 0;
+		}
+		return byte.MaxValue;
+	}
+
+	protected override void WriteAutoSaveSyncVars(NetWrite writer)
+	{
+		base.WriteAutoSaveSyncVars(writer);
+		WriteSyncVar(0, writer);
+	}
+
+	protected override void ReadAutoSaveSyncVars(NetRead reader)
+	{
+		base.ReadAutoSaveSyncVars(reader);
+		OnSyncVar(0, reader, fromAutoSave: true);
+	}
+
+	protected override bool AutoSaveSyncVars(SaveInfo save)
+	{
+		NetWrite val = ((BaseNetwork)Net.sv).StartWrite();
+		WriteAutoSaveSyncVars(val);
+		ValueTuple<byte[], int> buffer = val.GetBuffer();
+		byte[] item = buffer.Item1;
+		int item2 = buffer.Item2;
+		byte[] array = _autosaveBuffer;
+		if (array == null || array.Length < item2)
+		{
+			byte[] array2 = BaseEntity._autosaveBufferPool.Rent(item2);
+			while (array == null || array.Length < item2)
+			{
+				byte[] array3 = Interlocked.CompareExchange(ref _autosaveBuffer, array2, array);
+				if (array3 == array)
+				{
+					if (array3 != null)
+					{
+						BaseEntity._autosaveBufferPool.Return(array3);
+					}
+					array = array2;
+					break;
+				}
+				array = array3;
+			}
+			if (array != array2)
+			{
+				BaseEntity._autosaveBufferPool.Return(array2);
+			}
+		}
+		Buffer.BlockCopy(item, 0, array, 0, item2);
+		save.msg.baseEntity.syncVars = array;
+		Pool.Free<NetWrite>(ref val);
+		return true;
+	}
+
+	protected override bool AutoLoadSyncVars(LoadInfo load)
+	{
+		if (load.msg.baseEntity != null && load.msg.baseEntity.syncVars != null)
+		{
+			NetRead val = Pool.Get<NetRead>();
+			val.Init(load.msg.baseEntity.syncVars.AsSpan());
+			ReadAutoSaveSyncVars(val);
+			Pool.Free<NetRead>(ref val);
+		}
+		return true;
+	}
+
+	protected override void ResetSyncVars()
+	{
+		base.ResetSyncVars();
+		__sync_Carving = default(EntityRef<SculptableRockCarving>);
+	}
+
+	protected override bool ShouldInvalidateCache(byte id)
+	{
+		if (id == 0)
+		{
+			return true;
+		}
+		return base.ShouldInvalidateCache(id);
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+public class SculptableRockViewmodel : MonoBehaviour, IViewmodelComponent, ISculptableRockDisplay
+{
+	[Serializable]
+	public struct Hand
+	{
+		public Transform UpperArm;
+
+		public Transform Forearm;
+
+		public Transform Wrist;
+
+		public Finger[] Fingers;
+	}
+
+	[Serializable]
+	public struct Finger
+	{
+		public Transform Knuckle;
+
+		public Transform Middle;
+
+		public Transform Last;
+
+		[Tooltip("The local axis all three joints turn about to curl the finger towards the palm")]
+		public Vector3 Hinge;
+
+		[Tooltip("How far each joint may curl past the animated pose, in degrees: knuckle, middle, last")]
+		public Vector3 MaxCurl;
+	}
+
+	[SerializeField]
+	private MeshFilter rockMeshFilter;
+
+	[SerializeField]
+	private Hand[] hands;
+
+	private MeshFilter[] rockLodFilters;
+
+	MeshFilter[] ISculptableRockDisplay.LodFilters
+	{
+		get
+		{
+			MeshFilter[] array = rockLodFilters;
+			if (array == null)
+			{
+				MeshFilter[] obj = new MeshFilter[1] { rockMeshFilter };
+				MeshFilter[] array2 = (MeshFilter[])(object)obj;
+				rockLodFilters = (MeshFilter[])(object)obj;
+				array = array2;
+			}
+			return array;
+		}
+	}
+
+	LODGroup ISculptableRockDisplay.LodGroup => null;
+
+	bool ISculptableRockDisplay.InWorldSpace => false;
+
+	void ISculptableRockDisplay.OnCarveShown()
+	{
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+[Serializable]
+public struct Hand
+{
+	public Transform UpperArm;
+
+	public Transform Forearm;
+
+	public Transform Wrist;
+
+	public Finger[] Fingers;
+}
+
+
+using System;
+using UnityEngine;
+
+[Serializable]
+public struct Finger
+{
+	public Transform Knuckle;
+
+	public Transform Middle;
+
+	public Transform Last;
+
+	[Tooltip("The local axis all three joints turn about to curl the finger towards the palm")]
+	public Vector3 Hinge;
+
+	[Tooltip("How far each joint may curl past the animated pose, in degrees: knuckle, middle, last")]
+	public Vector3 MaxCurl;
+}
+
+
+using UnityEngine;
+
+public class SculptableRockWorldModel : MonoBehaviour, IClientComponent, IItemWorldModel, ISculptableRockDisplay
+{
+	[SerializeField]
+	private MeshFilter[] lodFilters;
+
+	[SerializeField]
+	private LODGroup lodGroup;
+
+	MeshFilter[] ISculptableRockDisplay.LodFilters => lodFilters;
+
+	LODGroup ISculptableRockDisplay.LodGroup => lodGroup;
+
+	bool ISculptableRockDisplay.InWorldSpace => true;
+
+	void ISculptableRockDisplay.OnCarveShown()
+	{
 	}
 }
 
@@ -18587,74 +19223,74 @@ using Facepunch;
 using ProtoBuf;
 using UnityEngine;
 
-public class SprayCanColorChangeEntityComponent : EntityComponent<BaseEntity>
+public class SprayCanColorChangeEntityComponent : EntityComponent<BaseEntity>, ISprayCanColorable
 {
+	[ColorDatasetIdentifier]
+	public string colorDatasetIdentifier;
+
 	public Renderer[] renderersToApplyColor;
 
-	public uint currentColorIndex { get; private set; }
+	public uint colorId { get; private set; }
+
+	public EntityColorSwapLookup.ColorDataset colorDataset
+	{
+		get
+		{
+			if (!EntityColorSwapLookup.instance.TryGetColorDataset(colorDatasetIdentifier, out var result))
+			{
+				return null;
+			}
+			return result;
+		}
+	}
 
 	public override void OnEntityDeployed(BaseEntity parent, BasePlayer deployedBy, Item fromItem)
 	{
 		base.OnEntityDeployed(parent, deployedBy, fromItem);
-		Server_UpdateFromPlayerPreferredColor(deployedBy);
+		ApplyPlayerPreference(deployedBy);
 	}
 
-	public void Server_UpdateFromPlayerPreferredColor(BasePlayer player)
+	public void ApplyPlayerPreference(BasePlayer player)
 	{
-		Server_UpdateColor(Server_GetPreferredColorIndexForPlayer(player));
-	}
-
-	public uint Server_GetPreferredColorIndexForPlayer(BasePlayer player)
-	{
-		if ((Object)(object)player == (Object)null)
+		EntityColorSwapLookup.ColorDataset colorDataset = this.colorDataset;
+		if (colorDataset != null)
 		{
-			return 0u;
-		}
-		if (!base.baseEntity.TryGetColorDataset(out var colorDataset))
-		{
-			return 0u;
-		}
-		string clientConVar = colorDataset.clientConVar;
-		if (string.IsNullOrWhiteSpace(clientConVar))
-		{
-			return 0u;
-		}
-		int infoInt = player.GetInfoInt(clientConVar, 0);
-		if (infoInt < 0 || infoInt >= colorDataset.colorDataEntries.Length)
-		{
-			return 0u;
-		}
-		return (uint)infoInt;
-	}
-
-	public void Server_UpdateColor(uint newColorIndex)
-	{
-		if (newColorIndex != currentColorIndex && base.baseEntity.TryGetColorDataset(out var colorDataset))
-		{
-			int num = colorDataset.colorDataEntries.Length;
-			if (newColorIndex >= num)
+			uint playerPreference = colorDataset.GetPlayerPreference(player);
+			if (playerPreference != 0)
 			{
-				newColorIndex = (uint)(num - 1);
+				SetColorId(playerPreference);
 			}
-			currentColorIndex = newColorIndex;
-			base.baseEntity.SendNetworkUpdateImmediate();
+		}
+	}
+
+	public void SetColorId(uint newColorId)
+	{
+		if (newColorId != colorId)
+		{
+			EntityColorSwapLookup.ColorDataset colorDataset = this.colorDataset;
+			if (colorDataset != null && (newColorId == 0 || colorDataset.IsValidId(newColorId)))
+			{
+				colorId = newColorId;
+				base.baseEntity.SendNetworkUpdateImmediate();
+			}
 		}
 	}
 
 	public override void SaveComponent(BaseNetworkable.SaveInfo info)
 	{
 		base.SaveComponent(info);
-		if (currentColorIndex != 0)
+		if (colorId != 0)
 		{
 			info.msg.simpleUint = Pool.Get<SimpleUInt>();
-			info.msg.simpleUint.value = currentColorIndex;
+			info.msg.simpleUint.value = colorId;
 		}
 	}
 
 	public override void LoadComponent(BaseNetworkable.LoadInfo info)
 	{
 		base.LoadComponent(info);
-		currentColorIndex = info.msg.simpleUint?.value ?? 0;
+		_ = colorId;
+		colorId = info.msg.simpleUint?.value ?? 0;
 	}
 }
 
@@ -23202,9 +23838,9 @@ using UnityEngine;
 public class BuoyancyBurstUtility
 {
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-	internal delegate void FillPointData_00006011$PostfixBurstDelegate(in int pointIndexOffset, ref NativeArray<Vector2> pointPositionArray, ref NativeArray<Vector2> pointPositionUVArray, in Matrix4x4 rootToWorld, ref NativeArray<Buoyancy.BuoyancyPointData> pointData, in Bounds deepSeaBounds, in Vector3 terrainPosition, in Vector3 terrainOneOverSize, in bool isDeepSea, ref NativeArray<Vector3> allPositions3D, out int pointCount);
+	internal delegate void FillPointData_000060CE$PostfixBurstDelegate(in int pointIndexOffset, ref NativeArray<Vector2> pointPositionArray, ref NativeArray<Vector2> pointPositionUVArray, in Matrix4x4 rootToWorld, ref NativeArray<Buoyancy.BuoyancyPointData> pointData, in Bounds deepSeaBounds, in Vector3 terrainPosition, in Vector3 terrainOneOverSize, in bool isDeepSea, ref NativeArray<Vector3> allPositions3D, out int pointCount);
 
-	internal static class FillPointData_00006011$BurstDirectCall
+	internal static class FillPointData_000060CE$BurstDirectCall
 	{
 		private static IntPtr Pointer;
 
@@ -23215,7 +23851,7 @@ public class BuoyancyBurstUtility
 			//IL_001b: Unknown result type (might be due to invalid IL or missing references)
 			if (Pointer == (IntPtr)0)
 			{
-				Pointer = BurstCompiler.CompileFunctionPointer<FillPointData_00006011$PostfixBurstDelegate>((FillPointData_00006011$PostfixBurstDelegate)FillPointData).Value;
+				Pointer = BurstCompiler.CompileFunctionPointer<FillPointData_000060CE$PostfixBurstDelegate>((FillPointData_000060CE$PostfixBurstDelegate)FillPointData).Value;
 			}
 			P_0 = Pointer;
 		}
@@ -23243,10 +23879,10 @@ public class BuoyancyBurstUtility
 	}
 
 	[BurstCompile]
-	[MonoPInvokeCallback(typeof(FillPointData_00006011$PostfixBurstDelegate))]
+	[MonoPInvokeCallback(typeof(FillPointData_000060CE$PostfixBurstDelegate))]
 	public static void FillPointData(in int pointIndexOffset, ref NativeArray<Vector2> pointPositionArray, ref NativeArray<Vector2> pointPositionUVArray, in Matrix4x4 rootToWorld, ref NativeArray<Buoyancy.BuoyancyPointData> pointData, in Bounds deepSeaBounds, in Vector3 terrainPosition, in Vector3 terrainOneOverSize, in bool isDeepSea, ref NativeArray<Vector3> allPositions3D, out int pointCount)
 	{
-		FillPointData_00006011$BurstDirectCall.Invoke(in pointIndexOffset, ref pointPositionArray, ref pointPositionUVArray, in rootToWorld, ref pointData, in deepSeaBounds, in terrainPosition, in terrainOneOverSize, in isDeepSea, ref allPositions3D, out pointCount);
+		FillPointData_000060CE$BurstDirectCall.Invoke(in pointIndexOffset, ref pointPositionArray, ref pointPositionUVArray, in rootToWorld, ref pointData, in deepSeaBounds, in terrainPosition, in terrainOneOverSize, in isDeepSea, ref allPositions3D, out pointCount);
 	}
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -23306,7 +23942,7 @@ using Unity.Collections;
 using UnityEngine;
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-internal delegate void FillPointData_00006011$PostfixBurstDelegate(in int pointIndexOffset, ref NativeArray<Vector2> pointPositionArray, ref NativeArray<Vector2> pointPositionUVArray, in Matrix4x4 rootToWorld, ref NativeArray<Buoyancy.BuoyancyPointData> pointData, in Bounds deepSeaBounds, in Vector3 terrainPosition, in Vector3 terrainOneOverSize, in bool isDeepSea, ref NativeArray<Vector3> allPositions3D, out int pointCount);
+internal delegate void FillPointData_000060CE$PostfixBurstDelegate(in int pointIndexOffset, ref NativeArray<Vector2> pointPositionArray, ref NativeArray<Vector2> pointPositionUVArray, in Matrix4x4 rootToWorld, ref NativeArray<Buoyancy.BuoyancyPointData> pointData, in Bounds deepSeaBounds, in Vector3 terrainPosition, in Vector3 terrainOneOverSize, in bool isDeepSea, ref NativeArray<Vector3> allPositions3D, out int pointCount);
 
 
 using System;
@@ -23314,7 +23950,7 @@ using Unity.Burst;
 using Unity.Collections;
 using UnityEngine;
 
-internal static class FillPointData_00006011$BurstDirectCall
+internal static class FillPointData_000060CE$BurstDirectCall
 {
 	private static IntPtr Pointer;
 
@@ -23325,7 +23961,7 @@ internal static class FillPointData_00006011$BurstDirectCall
 		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
 		if (Pointer == (IntPtr)0)
 		{
-			Pointer = BurstCompiler.CompileFunctionPointer<FillPointData_00006011$PostfixBurstDelegate>((FillPointData_00006011$PostfixBurstDelegate)FillPointData).Value;
+			Pointer = BurstCompiler.CompileFunctionPointer<FillPointData_000060CE$PostfixBurstDelegate>((FillPointData_000060CE$PostfixBurstDelegate)FillPointData).Value;
 		}
 		P_0 = Pointer;
 	}
@@ -23396,9 +24032,9 @@ public static class BuoyancyForceAccumulationBurst
 	}
 
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-	internal delegate void Compute_00006013$PostfixBurstDelegate(in NativeArray<InstanceInput> instances, in NativeArray<float3> allPositions3D, in NativeArray<float> pointShoreDistance, in NativeArray<WaterLevel.WaterInfo> pointWaterInfo, in NativeArray<float> pointSize, in NativeArray<float> pointBuoyancyForce, in NativeArray<float> pointRandomOffset, in NativeArray<float> pointWaveFrequency, in NativeArray<float> pointWaveScale, in NativeArray<float3> pointFlowDirection, float time, ref NativeArray<InstanceOutput> results);
+	internal delegate void Compute_000060D0$PostfixBurstDelegate(in NativeArray<InstanceInput> instances, in NativeArray<float3> allPositions3D, in NativeArray<float> pointShoreDistance, in NativeArray<WaterLevel.WaterInfo> pointWaterInfo, in NativeArray<float> pointSize, in NativeArray<float> pointBuoyancyForce, in NativeArray<float> pointRandomOffset, in NativeArray<float> pointWaveFrequency, in NativeArray<float> pointWaveScale, in NativeArray<float3> pointFlowDirection, float time, ref NativeArray<InstanceOutput> results);
 
-	internal static class Compute_00006013$BurstDirectCall
+	internal static class Compute_000060D0$BurstDirectCall
 	{
 		private static IntPtr Pointer;
 
@@ -23409,7 +24045,7 @@ public static class BuoyancyForceAccumulationBurst
 			//IL_001b: Unknown result type (might be due to invalid IL or missing references)
 			if (Pointer == (IntPtr)0)
 			{
-				Pointer = BurstCompiler.CompileFunctionPointer<Compute_00006013$PostfixBurstDelegate>((Compute_00006013$PostfixBurstDelegate)Compute).Value;
+				Pointer = BurstCompiler.CompileFunctionPointer<Compute_000060D0$PostfixBurstDelegate>((Compute_000060D0$PostfixBurstDelegate)Compute).Value;
 			}
 			P_0 = Pointer;
 		}
@@ -23437,10 +24073,10 @@ public static class BuoyancyForceAccumulationBurst
 	}
 
 	[BurstCompile]
-	[MonoPInvokeCallback(typeof(Compute_00006013$PostfixBurstDelegate))]
+	[MonoPInvokeCallback(typeof(Compute_000060D0$PostfixBurstDelegate))]
 	public static void Compute(in NativeArray<InstanceInput> instances, in NativeArray<float3> allPositions3D, in NativeArray<float> pointShoreDistance, in NativeArray<WaterLevel.WaterInfo> pointWaterInfo, in NativeArray<float> pointSize, in NativeArray<float> pointBuoyancyForce, in NativeArray<float> pointRandomOffset, in NativeArray<float> pointWaveFrequency, in NativeArray<float> pointWaveScale, in NativeArray<float3> pointFlowDirection, float time, ref NativeArray<InstanceOutput> results)
 	{
-		Compute_00006013$BurstDirectCall.Invoke(in instances, in allPositions3D, in pointShoreDistance, in pointWaterInfo, in pointSize, in pointBuoyancyForce, in pointRandomOffset, in pointWaveFrequency, in pointWaveScale, in pointFlowDirection, time, ref results);
+		Compute_000060D0$BurstDirectCall.Invoke(in instances, in allPositions3D, in pointShoreDistance, in pointWaterInfo, in pointSize, in pointBuoyancyForce, in pointRandomOffset, in pointWaveFrequency, in pointWaveScale, in pointFlowDirection, time, ref results);
 	}
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -23615,7 +24251,7 @@ using Unity.Collections;
 using Unity.Mathematics;
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-internal delegate void Compute_00006013$PostfixBurstDelegate(in NativeArray<InstanceInput> instances, in NativeArray<float3> allPositions3D, in NativeArray<float> pointShoreDistance, in NativeArray<WaterLevel.WaterInfo> pointWaterInfo, in NativeArray<float> pointSize, in NativeArray<float> pointBuoyancyForce, in NativeArray<float> pointRandomOffset, in NativeArray<float> pointWaveFrequency, in NativeArray<float> pointWaveScale, in NativeArray<float3> pointFlowDirection, float time, ref NativeArray<InstanceOutput> results);
+internal delegate void Compute_000060D0$PostfixBurstDelegate(in NativeArray<InstanceInput> instances, in NativeArray<float3> allPositions3D, in NativeArray<float> pointShoreDistance, in NativeArray<WaterLevel.WaterInfo> pointWaterInfo, in NativeArray<float> pointSize, in NativeArray<float> pointBuoyancyForce, in NativeArray<float> pointRandomOffset, in NativeArray<float> pointWaveFrequency, in NativeArray<float> pointWaveScale, in NativeArray<float3> pointFlowDirection, float time, ref NativeArray<InstanceOutput> results);
 
 
 using System;
@@ -23623,7 +24259,7 @@ using Unity.Burst;
 using Unity.Collections;
 using Unity.Mathematics;
 
-internal static class Compute_00006013$BurstDirectCall
+internal static class Compute_000060D0$BurstDirectCall
 {
 	private static IntPtr Pointer;
 
@@ -23634,7 +24270,7 @@ internal static class Compute_00006013$BurstDirectCall
 		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
 		if (Pointer == (IntPtr)0)
 		{
-			Pointer = BurstCompiler.CompileFunctionPointer<Compute_00006013$PostfixBurstDelegate>((Compute_00006013$PostfixBurstDelegate)Compute).Value;
+			Pointer = BurstCompiler.CompileFunctionPointer<Compute_000060D0$PostfixBurstDelegate>((Compute_000060D0$PostfixBurstDelegate)Compute).Value;
 		}
 		P_0 = Pointer;
 	}
@@ -29629,635 +30265,6 @@ public class PlayerHeliSounds : MonoBehaviour, IClientComponent
 	public SoundDefinition reloadLoopSoundDef;
 
 	public SoundDefinition reloadFinishSoundDef;
-}
-
-
-using System;
-using UnityEngine;
-
-[Serializable]
-public class FlightSoundLayer
-{
-	public SoundDefinition loopDefinition;
-
-	public SoundDefinition startDefinition;
-
-	public SoundDefinition stopDefinition;
-
-	public Transform targetParent;
-
-	public float fadeTime = 0.25f;
-
-	public float initialGain = 1f;
-
-	public float gainRateUp = 5f;
-
-	public float gainRateDown = 5f;
-
-	public float gainInterpRate = 0.5f;
-
-	public float initialPitch = 1f;
-
-	public float pitchRateUp = 5f;
-
-	public float pitchRateDown = 5f;
-
-	public float pitchInterpRate = 0.5f;
-
-	public bool returnToInitialWhenTurnedOff;
-
-	public bool useUpDotPitchCurve;
-
-	public AnimationCurve upDotPitchCurve;
-}
-
-
-using System;
-using Rust;
-using UnityEngine;
-
-public class ScrapTransportHelicopter : PlayerHelicopterWithFlares, TriggerHurtNotChild.IHurtTriggerUser
-{
-	[Header("Scrap Transport Helicopter Specific")]
-	[SerializeField]
-	private Transform searchlightEye;
-
-	[SerializeField]
-	private BoxCollider parentTriggerCollider;
-
-	[Header("Damage Effects")]
-	[SerializeField]
-	private ParticleSystemContainer tailDamageLight;
-
-	[SerializeField]
-	private ParticleSystemContainer tailDamageHeavy;
-
-	[SerializeField]
-	private ParticleSystemContainer mainEngineDamageLight;
-
-	[SerializeField]
-	private ParticleSystemContainer mainEngineDamageHeavy;
-
-	[SerializeField]
-	private ParticleSystemContainer cockpitSparks;
-
-	[SerializeField]
-	private Transform tailDamageLightEffects;
-
-	[SerializeField]
-	private Transform mainEngineDamageLightEffects;
-
-	[SerializeField]
-	private SoundDefinition damagedFireSoundDef;
-
-	[SerializeField]
-	private SoundDefinition damagedFireTailSoundDef;
-
-	[SerializeField]
-	private SoundDefinition damagedSparksSoundDef;
-
-	[SerializeField]
-	private float pilotRotorScale = 1.5f;
-
-	[SerializeField]
-	private float compassOffset;
-
-	[ServerVar(Help = "Population active on the server", ShowInAdminUI = true)]
-	public static float population;
-
-	public const string PASSENGER_ACHIEVEMENT = "RUST_AIR";
-
-	public const int PASSENGER_ACHIEVEMENT_REQ_COUNT = 5;
-
-	public override void ServerInit()
-	{
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-		base.ServerInit();
-		rigidBody.inertiaTensor = new Vector3(19082f, 14356f, 7940f);
-	}
-
-	public override void OnHealthChanged(float oldvalue, float newvalue)
-	{
-		if (base.isServer)
-		{
-			((FacepunchBehaviour)this).Invoke((Action)DelayedNetworking, 0.15f);
-		}
-	}
-
-	public void DelayedNetworking()
-	{
-		SendNetworkUpdate();
-	}
-
-	public override void OnFlagsChanged(Flags old, Flags next)
-	{
-		base.OnFlagsChanged(old, next);
-		if (!GameInfo.HasAchievements || !base.isServer || (old & Flags.On) == Flags.On || (next & Flags.On) != Flags.On || !((Object)(object)GetDriver() != (Object)null))
-		{
-			return;
-		}
-		int num = 0;
-		foreach (BaseEntity child in children)
-		{
-			if ((Object)(object)child.ToPlayer() != (Object)null)
-			{
-				num++;
-			}
-			if (child is BaseVehicleSeat baseVehicleSeat && (Object)(object)baseVehicleSeat.GetMounted() != (Object)null && (Object)(object)baseVehicleSeat.GetMounted() != (Object)(object)GetDriver())
-			{
-				num++;
-			}
-		}
-		if (num >= 5)
-		{
-			GetDriver().GiveAchievement("RUST_AIR");
-		}
-	}
-
-	public float GetDamageMultiplier(BaseEntity ent)
-	{
-		return 1f;
-	}
-
-	public void OnHurtTriggerOccupant(BaseEntity hurtEntity, DamageType damageType, float damageTotal)
-	{
-	}
-
-	protected override bool CanPushNow(BasePlayer pusher)
-	{
-		return false;
-	}
-}
-
-
-using UnityEngine;
-
-public class ScrapTransportHelicopterWheelEffects : MonoBehaviour, IServerComponent
-{
-	public WheelCollider wheelCollider;
-
-	public GameObjectRef impactEffect;
-
-	public float minTimeBetweenEffects = 0.25f;
-
-	public float minDistBetweenEffects = 0.1f;
-
-	private bool wasGrounded;
-
-	private float lastEffectPlayed;
-
-	private Vector3 lastCollisionPos;
-
-	public void Update()
-	{
-		bool isGrounded = wheelCollider.isGrounded;
-		if (isGrounded && !wasGrounded)
-		{
-			DoImpactEffect();
-		}
-		wasGrounded = isGrounded;
-	}
-
-	private void DoImpactEffect()
-	{
-		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
-		if (impactEffect.isValid && !(Time.time < lastEffectPlayed + minTimeBetweenEffects) && (!(Vector3.Distance(((Component)this).transform.position, lastCollisionPos) < minDistBetweenEffects) || lastEffectPlayed == 0f))
-		{
-			Effect.server.Run(impactEffect.resourcePath, ((Component)this).transform.position, ((Component)this).transform.up);
-			lastEffectPlayed = Time.time;
-			lastCollisionPos = ((Component)this).transform.position;
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public class AnimalRagdoll : Ragdoll
-{
-	public SkinnedMeshRenderer[] bodyRenderers;
-
-	public SkinnedMeshRenderer[] hairRenderers;
-}
-
-
-using System;
-using Facepunch;
-using ProtoBuf;
-using UnityEngine;
-
-public class BaseAnimalRagdoll : BaseCombatEntity
-{
-	[SerializeField]
-	private Ragdoll Ragdoll;
-
-	private EntityRef<BaseCombatEntity> linkedEntity;
-
-	public override float PositionTickRate
-	{
-		protected get
-		{
-			return 0.05f;
-		}
-	}
-
-	public override void Save(SaveInfo info)
-	{
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
-		base.Save(info);
-		info.msg.temporaryRagdoll = Pool.Get<TemporaryRagdoll>();
-		if (linkedEntity.IsValid(base.isServer))
-		{
-			info.msg.temporaryRagdoll.parentID = linkedEntity.uid;
-		}
-	}
-
-	public override void Load(LoadInfo info)
-	{
-		base.Load(info);
-		if (info.msg.temporaryRagdoll != null)
-		{
-			Load(info.msg.temporaryRagdoll);
-		}
-	}
-
-	private void Load(TemporaryRagdoll tempRagdoll)
-	{
-	}
-
-	private void LateUpdate()
-	{
-		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0056: Unknown result type (might be due to invalid IL or missing references)
-		BaseCombatEntity baseCombatEntity = linkedEntity.Get(base.isServer);
-		if (base.isServer)
-		{
-			if ((Object)(object)baseCombatEntity == (Object)null || baseCombatEntity.IsDead())
-			{
-				Kill();
-				return;
-			}
-			((Component)baseCombatEntity).transform.position = ((Component)this).transform.position;
-			((Component)baseCombatEntity).transform.rotation = ((Component)this).transform.rotation;
-			SendNetworkUpdateImmediate();
-		}
-	}
-
-	public override void ServerInit()
-	{
-		base.ServerInit();
-		Rigidbody val = ((Component)this).GetComponent<Rigidbody>();
-		if ((Object)(object)val == (Object)null)
-		{
-			val = ((Component)this).gameObject.AddComponent<Rigidbody>();
-			val.mass = 10f;
-			val.linearDamping = 0f;
-			val.angularDamping = 0f;
-		}
-		val.useGravity = true;
-		val.collisionDetectionMode = (CollisionDetectionMode)0;
-		val.sleepThreshold = Mathf.Max(0.05f, Physics.sleepThreshold);
-	}
-
-	public void InitFromEnt(BaseCombatEntity ent)
-	{
-		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0059: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0075: Unknown result type (might be due to invalid IL or missing references)
-		linkedEntity.Set(ent);
-		ent.model.skeleton.CopyTo(model.skeleton);
-		((Component)this).transform.SetPositionAndRotation(((Component)ent).transform.position, ((Component)ent).transform.rotation);
-		Ragdoll.ServerInit();
-		Vector3 worldVelocity = ent.GetWorldVelocity();
-		foreach (Rigidbody rigidbody in Ragdoll.rigidbodies)
-		{
-			rigidbody.AddForce(worldVelocity, (ForceMode)2);
-			rigidbody.linearDamping = 0f;
-		}
-		((FacepunchBehaviour)this).Invoke((Action)StopRagdolling, 5f);
-	}
-
-	private void StopRagdolling()
-	{
-		BaseCombatEntity baseCombatEntity = linkedEntity.Get(serverside: true);
-		if ((Object)(object)baseCombatEntity != (Object)null)
-		{
-			using FlagsUpdateScope flagsUpdateScope = baseCombatEntity.StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-			flagsUpdateScope.Set(Flags.Reserved12, b: false);
-		}
-		Kill();
-	}
-
-	public override void OnCollision(Collision collision, BaseEntity hitEntity)
-	{
-		ProcessCollision(collision);
-	}
-
-	protected void OnCollisionEnter(Collision collision)
-	{
-		ProcessCollision(collision);
-	}
-
-	protected void ProcessCollision(Collision collision)
-	{
-		if (!base.isClient && collision != null && !((Object)(object)collision.gameObject == (Object)null) && !((Object)(object)collision.gameObject == (Object)null) && linkedEntity.Get(serverside: true) is IAnimalRagdollCollisionReceiver animalRagdollCollisionReceiver)
-		{
-			animalRagdollCollisionReceiver.OnRagdollCollisionEnter(collision);
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public interface IAnimalRagdollCollisionReceiver
-{
-	void OnRagdollCollisionEnter(Collision collision);
-}
-
-
-using UnityEngine;
-
-[CreateAssetMenu(menuName = "Scriptable Object/Horse Breed", fileName = "newbreed.asset")]
-public class HorseBreed : ScriptableObject
-{
-	public Phrase breedName;
-
-	public Phrase breedDesc;
-
-	public Sprite trophyHeadSprite;
-
-	public Material[] materialOverrides;
-
-	public float maxHealth = 1f;
-
-	public float maxSpeed = 1f;
-
-	public float staminaDrain = 1f;
-
-	public float maxStamina = 1f;
-}
-
-
-using Facepunch;
-using ProtoBuf;
-
-public class HorseCorpse : LootableCorpse
-{
-	public int breedIndex;
-
-	public Phrase lootPanelTitle;
-
-	public override string playerName => lootPanelTitle.translated;
-
-	public override bool FillHeadData(HeadEntity head)
-	{
-		head.AssignHorseBreed(breedIndex);
-		return true;
-	}
-
-	public override void Save(SaveInfo info)
-	{
-		base.Save(info);
-		info.msg.horse = Pool.Get<Horse>();
-		info.msg.horse.breedIndex = breedIndex;
-	}
-
-	public override void Load(LoadInfo info)
-	{
-		base.Load(info);
-		if (info.msg.horse != null)
-		{
-			breedIndex = info.msg.horse.breedIndex;
-		}
-	}
-}
-
-
-public class HorseLeadingRope : LeadingRope
-{
-	public RidableHorse horse;
-}
-
-
-using UnityEngine;
-
-public class HorseRagdoll : AnimalRagdoll
-{
-	public GameObject mane;
-
-	public GameObject woodArmor;
-
-	public GameObject roadsignArmor;
-
-	public GameObject lnyArmor;
-
-	public HorseBreed overrideBreed;
-
-	public GameObject singleSaddle;
-
-	public GameObject doubleSaddle;
-
-	public GameObjectRef breedSource;
-}
-
-
-using UnityEngine;
-
-public class HorseSaddle : BaseVehicleSeat
-{
-	[SerializeField]
-	private bool isDriver;
-
-	[SerializeField]
-	private Transform eyePosRef;
-
-	private RidableHorse _owner;
-
-	protected RidableHorse Owner
-	{
-		get
-		{
-			if ((Object)(object)_owner == (Object)null)
-			{
-				_owner = ((Component)this).GetComponentInParent<RidableHorse>();
-			}
-			return _owner;
-		}
-	}
-
-	public override void ResetState()
-	{
-		base.ResetState();
-	}
-
-	public override void VehicleFixedUpdate()
-	{
-	}
-
-	public override void OnPlayerMounted()
-	{
-		base.OnPlayerMounted();
-		BasePlayer mounted = GetMounted();
-		if ((Object)(object)mounted != (Object)null)
-		{
-			BaseVehicle baseVehicle = VehicleParent();
-			if ((Object)(object)baseVehicle != (Object)null)
-			{
-				baseVehicle.PlayerMounted(mounted, this);
-			}
-		}
-	}
-}
-
-
-public interface IHorseInputProvider
-{
-	float GetMoveInput();
-
-	float GetSteerInput();
-}
-
-
-using UnityEngine;
-
-public class AIHorseInputProvider : IHorseInputProvider
-{
-	private Transform playerTransform;
-
-	private RidableHorse horse;
-
-	private float followSpeed;
-
-	private float stoppingDistance;
-
-	private float turnChangeCooldown = 0.3f;
-
-	private float turnCooldownTimer;
-
-	private float currentSteerInput;
-
-	public AIHorseInputProvider(RidableHorse horse, Transform playerTransform, float stoppingDistance)
-	{
-		this.horse = horse;
-		this.playerTransform = playerTransform;
-		this.stoppingDistance = stoppingDistance;
-	}
-
-	public float GetMoveInput()
-	{
-		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
-		Vector3 val = playerTransform.position - ((Component)horse).transform.position;
-		val.y = 0f;
-		float magnitude = ((Vector3)(ref val)).magnitude;
-		if (horse.GetSpeed() > 2f)
-		{
-			return -1f;
-		}
-		if (magnitude > stoppingDistance)
-		{
-			return Mathf.Clamp(((Component)horse).transform.InverseTransformDirection(((Vector3)(ref val)).normalized).z, 0f, 1f);
-		}
-		return 0f;
-	}
-
-	public float GetSteerInput()
-	{
-		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0061: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0064: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0075: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0084: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0085: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
-		Vector3 val = playerTransform.position - ((Component)horse).transform.position;
-		val.y = 0f;
-		if (((Vector3)(ref val)).magnitude > stoppingDistance - 2f)
-		{
-			Vector3 val2 = Vector3.Cross(((Component)horse).transform.forward, ((Vector3)(ref val)).normalized);
-			int num = 0;
-			if (val2.y > 0.4f)
-			{
-				num = 1;
-			}
-			else if (val2.y < -0.4f)
-			{
-				num = -1;
-			}
-			Quaternion val3 = Quaternion.LookRotation(val);
-			float num2 = Quaternion.Angle(((Component)horse).transform.rotation, val3);
-			if (num2 > 160f && num2 < 180f)
-			{
-				num = -1;
-			}
-			if ((float)num != currentSteerInput && turnCooldownTimer <= 0f)
-			{
-				currentSteerInput = num;
-				turnCooldownTimer = turnChangeCooldown;
-			}
-		}
-		else if (currentSteerInput != 0f && turnCooldownTimer <= 0f)
-		{
-			currentSteerInput = 0f;
-			turnCooldownTimer = turnChangeCooldown;
-		}
-		if (turnCooldownTimer > 0f)
-		{
-			turnCooldownTimer -= Time.fixedDeltaTime;
-		}
-		return currentSteerInput;
-	}
-}
-
-
-public class PlayerHorseInputProvider : IHorseInputProvider
-{
-	public BasePlayer player;
-
-	public PlayerHorseInputProvider(BasePlayer player)
-	{
-		this.player = player;
-	}
-
-	public float GetMoveInput()
-	{
-		float result = 0f;
-		if (player.serverInput.IsDown(BUTTON.FORWARD))
-		{
-			result = 1f;
-		}
-		else if (player.serverInput.IsDown(BUTTON.BACKWARD))
-		{
-			result = -1f;
-		}
-		return result;
-	}
-
-	public float GetSteerInput()
-	{
-		return player.serverInput.Steer();
-	}
 }
 
 

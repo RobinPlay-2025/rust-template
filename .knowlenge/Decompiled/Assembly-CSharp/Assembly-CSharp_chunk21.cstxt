@@ -1,3 +1,1983 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+public class ViewModelRenderer : MonoBehaviour, IPrefabPreProcess
+{
+	public List<Texture2D> cachedTextureRefs = new List<Texture2D>();
+
+	public List<ViewModelDrawEvent> opaqueEvents = new List<ViewModelDrawEvent>();
+
+	public List<ViewModelDrawEvent> transparentEvents = new List<ViewModelDrawEvent>();
+
+	[Tooltip("Set by Cache when an EffectParent moves this into world space: the main camera draws it, so the viewmodel pass only adds its motion vectors")]
+	public bool worldSpaceEffect;
+
+	public Matrix4x4 prevModelMatrix;
+
+	private Renderer viewModelRenderer;
+
+	void IPrefabPreProcess.PreProcess(IPrefabProcessor preProcess, GameObject rootObj, string name, bool serverside, bool clientside, bool bundling)
+	{
+	}
+}
+
+
+using UnityEngine;
+
+public class ViewmodelAspectOffset : MonoBehaviour
+{
+	public Vector3 OffsetAmount = Vector3.zero;
+
+	[Tooltip("What aspect ratio should we start moving the viewmodel? 16:9 = 1.7, 21:9 = 2.3")]
+	public float aspectCutoff = 2f;
+}
+
+
+public class ViewmodelAttachment : EntityComponent<BaseEntity>, IClientComponent, IViewModeChanged, IViewModelUpdated
+{
+	public enum AttachmentType
+	{
+		None,
+		Scope8x,
+		SmallScope,
+		BurstModule,
+		ExtendedMags,
+		Flashlight,
+		Holosight,
+		LaserSight,
+		MuzzleBoost,
+		MuzzleBrake,
+		RedDotSight,
+		Silencer
+	}
+
+	public GameObjectRef modelObject;
+
+	public string targetBone;
+
+	public bool hideViewModelIronSights;
+
+	public AttachmentType attachmentType;
+}
+
+
+public enum AttachmentType
+{
+	None,
+	Scope8x,
+	SmallScope,
+	BurstModule,
+	ExtendedMags,
+	Flashlight,
+	Holosight,
+	LaserSight,
+	MuzzleBoost,
+	MuzzleBrake,
+	RedDotSight,
+	Silencer
+}
+
+
+using System;
+using UnityEngine;
+
+public class ViewmodelAttachmentOverride : MonoBehaviour
+{
+	[Serializable]
+	public struct Override
+	{
+		public Transform TargetRoot;
+
+		public ViewmodelAttachment.AttachmentType ForAttachment;
+
+		public GameObjectRef ForAttachmentObject;
+	}
+
+	public Override[] Overrides;
+}
+
+
+using System;
+using UnityEngine;
+
+[Serializable]
+public struct Override
+{
+	public Transform TargetRoot;
+
+	public ViewmodelAttachment.AttachmentType ForAttachment;
+
+	public GameObjectRef ForAttachmentObject;
+}
+
+
+using UnityEngine;
+
+public class ViewmodelBob : MonoBehaviour
+{
+	public float bobSpeedWalk = 9f;
+
+	public float bobSpeedRun = 13f;
+
+	public float bobAmountWalk = 0.005f;
+
+	public float bobAmountRun = 0.02f;
+
+	public float leftOffsetRun = 0.04f;
+}
+
+
+using UnityEngine;
+
+public class ViewmodelCameraAnimation : FacepunchBehaviour
+{
+	public Transform CameraModifyBone;
+
+	public bool ShouldSuppressLeftHandScreenShake;
+
+	public float FadeInTime;
+
+	public Vector3 PositionOffset;
+
+	public Vector3 RotationOffset;
+
+	public Animator CameraAnimator;
+}
+
+
+using UnityEngine;
+
+public class ViewmodelCameraAnimationSync : StateMachineBehaviour
+{
+}
+
+
+using System;
+using Facepunch;
+using UnityEngine;
+
+public class ViewmodelClothing : MonoBehaviour
+{
+	[Flags]
+	public enum SkinArea
+	{
+		Arms = 1,
+		Hands = 2
+	}
+
+	public enum Slot
+	{
+		Under,
+		Over
+	}
+
+	public SkeletonSkin[] SkeletonSkins;
+
+	public bool DisableHandsEntirely;
+
+	[Header("Conditional Logic")]
+	public bool isConditional;
+
+	[Tooltip("This is the slot the clothing will fit into. Over clothing will use MaxSkins when on top of under clothing.")]
+	public Slot ClothingSlot;
+
+	[Tooltip("A mask to allow multiple over clothing on the same model, but affecting different areas.")]
+	public SkinArea AreasCovered = SkinArea.Arms | SkinArea.Hands;
+
+	[Tooltip("Max Skins are the skins displayed if clothing is on top.")]
+	public SkeletonSkin[] MaxSkin;
+}
+
+
+using System;
+
+[Flags]
+public enum SkinArea
+{
+	Arms = 1,
+	Hands = 2
+}
+
+
+public enum Slot
+{
+	Under,
+	Over
+}
+
+
+using System;
+using System.Collections.Generic;
+using Facepunch;
+using UnityEngine;
+
+[RequireComponent(typeof(ViewmodelClothing))]
+public class ViewmodelClothingRandomiser : MonoBehaviour
+{
+	[Serializable]
+	public struct SkinCollection
+	{
+		public SkeletonSkin[] skins;
+	}
+
+	[Serializable]
+	public struct SkinRandomizer
+	{
+		[Tooltip("One entry per group in the matching wearable randomizer, in the same order. If the lengths don't match, first person won't match third person.")]
+		public SkinCollection[] groups;
+	}
+
+	[Tooltip("One entry per set in the wearable prefab's randomParts, in the same order. Leave a set's groups empty if it doesn't affect the arms.")]
+	public SkinRandomizer[] randomSkins;
+
+	public IEnumerable<SkeletonSkin> AllSkins()
+	{
+		if (randomSkins == null)
+		{
+			yield break;
+		}
+		SkinRandomizer[] array = randomSkins;
+		for (int i = 0; i < array.Length; i++)
+		{
+			SkinRandomizer skinRandomizer = array[i];
+			if (skinRandomizer.groups == null)
+			{
+				continue;
+			}
+			SkinCollection[] groups = skinRandomizer.groups;
+			for (int j = 0; j < groups.Length; j++)
+			{
+				SkinCollection skinCollection = groups[j];
+				if (skinCollection.skins == null)
+				{
+					continue;
+				}
+				SkeletonSkin[] skins = skinCollection.skins;
+				foreach (SkeletonSkin val in skins)
+				{
+					if ((Object)(object)val != (Object)null)
+					{
+						yield return val;
+					}
+				}
+			}
+		}
+	}
+}
+
+
+using System;
+using Facepunch;
+
+[Serializable]
+public struct SkinCollection
+{
+	public SkeletonSkin[] skins;
+}
+
+
+using System;
+using UnityEngine;
+
+[Serializable]
+public struct SkinRandomizer
+{
+	[Tooltip("One entry per group in the matching wearable randomizer, in the same order. If the lengths don't match, first person won't match third person.")]
+	public SkinCollection[] groups;
+}
+
+
+public class ViewmodelEditor : SingletonComponent<ViewmodelEditor>
+{
+}
+
+
+using UnityEngine;
+
+public class ViewmodelIk : MonoBehaviour
+{
+}
+
+
+using UnityEngine;
+
+public class ViewmodelLower : MonoBehaviour
+{
+	public bool lowerOnSprint = true;
+
+	public bool lowerWhenCantAttack = true;
+
+	public bool forceLower;
+
+	public float lowerScale = 1f;
+
+	public void SetShouldLower(bool shouldLower)
+	{
+	}
+}
+
+
+using UnityEngine;
+
+public class ViewmodelMountedAnchor : MonoBehaviour
+{
+	public ViewmodelIk IkController;
+}
+
+
+using UnityEngine;
+
+public class ViewmodelPunch : MonoBehaviour
+{
+	public AnimationCurve punchScale;
+
+	public Vector3 punchDirection;
+
+	public float punchDuration = 0.1f;
+
+	public float punchMagnitude = 1f;
+}
+
+
+using UnityEngine;
+
+public class ViewmodelSway : MonoBehaviour
+{
+	public float positionalSwaySpeed = 1f;
+
+	public float positionalSwayAmount = 1f;
+
+	public float rotationSwaySpeed = 1f;
+
+	public float rotationSwayAmount = 1f;
+
+	public float rotateAmountTest = 20f;
+
+	public float maxRotateDegrees;
+}
+
+
+public enum flamethrowerState
+{
+	OFF,
+	PILOT_LIGHT,
+	FLAME_ON
+}
+
+
+using UnityEngine;
+
+public class flamethrowerFire : MonoBehaviour
+{
+	public ParticleSystem pilotLightFX;
+
+	public ParticleSystem[] flameFX;
+
+	public FlameJet jet;
+
+	public AudioSource oneShotSound;
+
+	public AudioSource loopSound;
+
+	public AudioClip pilotlightIdle;
+
+	public AudioClip flameLoop;
+
+	public AudioClip flameStart;
+
+	public flamethrowerState flameState;
+
+	private flamethrowerState previousflameState;
+
+	public void PilotLightOn()
+	{
+		pilotLightFX.enableEmission = true;
+		SetFlameStatus(status: false);
+	}
+
+	public void SetFlameStatus(bool status)
+	{
+		ParticleSystem[] array = flameFX;
+		for (int i = 0; i < array.Length; i++)
+		{
+			array[i].enableEmission = status;
+		}
+	}
+
+	public void ShutOff()
+	{
+		pilotLightFX.enableEmission = false;
+		SetFlameStatus(status: false);
+	}
+
+	public void FlameOn()
+	{
+		pilotLightFX.enableEmission = false;
+		SetFlameStatus(status: true);
+	}
+
+	private void Start()
+	{
+		previousflameState = (flameState = flamethrowerState.OFF);
+		ShutOff();
+	}
+
+	private void Update()
+	{
+		if (previousflameState != flameState)
+		{
+			switch (flameState)
+			{
+			case flamethrowerState.OFF:
+				ShutOff();
+				break;
+			case flamethrowerState.PILOT_LIGHT:
+				PilotLightOn();
+				break;
+			case flamethrowerState.FLAME_ON:
+				FlameOn();
+				break;
+			}
+			previousflameState = flameState;
+			jet.SetOn(flameState == flamethrowerState.FLAME_ON);
+		}
+	}
+}
+
+
+using System;
+using System.Collections;
+using UnityEngine;
+
+internal class UVTextureAnimator : MonoBehaviour
+{
+	public int Rows = 4;
+
+	public int Columns = 4;
+
+	public float Fps = 20f;
+
+	public int OffsetMat;
+
+	public bool IsLoop = true;
+
+	public float StartDelay;
+
+	private bool isInizialised;
+
+	private int index;
+
+	private int count;
+
+	private int allCount;
+
+	private float deltaFps;
+
+	private bool isVisible;
+
+	private bool isCorutineStarted;
+
+	private Renderer currentRenderer;
+
+	private Material instanceMaterial;
+
+	private void Start()
+	{
+		currentRenderer = ((Component)this).GetComponent<Renderer>();
+		InitDefaultVariables();
+		isInizialised = true;
+		isVisible = true;
+		Play();
+	}
+
+	private void InitDefaultVariables()
+	{
+		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ea: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00fb: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00fc: Unknown result type (might be due to invalid IL or missing references)
+		currentRenderer = ((Component)this).GetComponent<Renderer>();
+		if ((Object)(object)currentRenderer == (Object)null)
+		{
+			throw new Exception("UvTextureAnimator can't get renderer");
+		}
+		if (!currentRenderer.enabled)
+		{
+			currentRenderer.enabled = true;
+		}
+		allCount = 0;
+		deltaFps = 1f / Fps;
+		count = Rows * Columns;
+		index = Columns - 1;
+		Vector3 zero = Vector3.zero;
+		OffsetMat -= OffsetMat / count * count;
+		Vector2 val = default(Vector2);
+		((Vector2)(ref val))..ctor(1f / (float)Columns, 1f / (float)Rows);
+		if ((Object)(object)currentRenderer != (Object)null)
+		{
+			instanceMaterial = currentRenderer.material;
+			instanceMaterial.SetTextureScale("_MainTex", val);
+			instanceMaterial.SetTextureOffset("_MainTex", Vector2.op_Implicit(zero));
+		}
+	}
+
+	private void Play()
+	{
+		if (!isCorutineStarted)
+		{
+			if (StartDelay > 0.0001f)
+			{
+				((FacepunchBehaviour)SingletonComponent<InvokeHandler>.Instance).Invoke((Action)PlayDelay, StartDelay);
+			}
+			else
+			{
+				((MonoBehaviour)this).StartCoroutine(UpdateCorutine());
+			}
+			isCorutineStarted = true;
+		}
+	}
+
+	private void PlayDelay()
+	{
+		((MonoBehaviour)this).StartCoroutine(UpdateCorutine());
+	}
+
+	private void OnEnable()
+	{
+		if (isInizialised)
+		{
+			InitDefaultVariables();
+			isVisible = true;
+			Play();
+		}
+	}
+
+	private void OnDisable()
+	{
+		isCorutineStarted = false;
+		isVisible = false;
+		((MonoBehaviour)this).StopAllCoroutines();
+		((FacepunchBehaviour)SingletonComponent<InvokeHandler>.Instance).CancelInvoke((Action)PlayDelay);
+	}
+
+	private IEnumerator UpdateCorutine()
+	{
+		while (isVisible && (IsLoop || allCount != count))
+		{
+			UpdateCorutineFrame();
+			if (!IsLoop && allCount == count)
+			{
+				break;
+			}
+			yield return (object)new WaitForSeconds(deltaFps);
+		}
+		isCorutineStarted = false;
+		currentRenderer.enabled = false;
+	}
+
+	private void UpdateCorutineFrame()
+	{
+		//IL_008b: Unknown result type (might be due to invalid IL or missing references)
+		allCount++;
+		index++;
+		if (index >= count)
+		{
+			index = 0;
+		}
+		Vector2 val = default(Vector2);
+		((Vector2)(ref val))..ctor((float)index / (float)Columns - (float)(index / Columns), 1f - (float)(index / Columns) / (float)Rows);
+		if ((Object)(object)currentRenderer != (Object)null)
+		{
+			instanceMaterial.SetTextureOffset("_MainTex", val);
+		}
+	}
+
+	private void OnDestroy()
+	{
+		if ((Object)(object)instanceMaterial != (Object)null)
+		{
+			Object.Destroy((Object)(object)instanceMaterial);
+			instanceMaterial = null;
+		}
+	}
+}
+
+
+public class cui
+{
+	[ServerUserVar]
+	public static void cui_test(Arg args)
+	{
+		CommunityEntity.ServerInstance.ClientRPC(RpcTarget.Player("AddUI", args.Connection), "[\t\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"parent\": \"Overlay\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.RawImage\",\n\t\t\t\t\t\t\t\t\t\"imagetype\": \"Tiled\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"url\": \"https://files.facepunch.com/garry/2015/June/03/2015-06-03_12-19-17.jpg\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\": \"0 0\",\n\t\t\t\t\t\t\t\t\t\"anchormax\": \"1 1\"\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"NeedsCursor\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"name\": \"buttonText\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"text\":\"Do you want to press a button?\",\n\t\t\t\t\t\t\t\t\t\"fontSize\":32,\n\t\t\t\t\t\t\t\t\t\"align\": \"MiddleCenter\",\n\t\t\t\t\t\t\t\t},\n                                {\n                                    \"type\":\"Tooltip\",\n                                    \"text\": \"Here's the text component tooltip!\"\n                                },\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\": \"0 0.5\",\n\t\t\t\t\t\t\t\t\t\"anchormax\": \"1 0.9\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"Button88\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Button\",\n\t\t\t\t\t\t\t\t\t\"close\":\"TestPanel7766\",\n\t\t\t\t\t\t\t\t\t\"command\":\"cui.endtest\",\n\t\t\t\t\t\t\t\t\t\"color\": \"0.9 0.8 0.3 0.8\",\n\t\t\t\t\t\t\t\t\t\"imagetype\": \"Tiled\"\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\": \"0.3 0.15\",\n\t\t\t\t\t\t\t\t\t\"anchormax\": \"0.7 0.2\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"parent\": \"Button88\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"text\":\"YES\",\n\t\t\t\t\t\t\t\t\t\"fontSize\":20,\n\t\t\t\t\t\t\t\t\t\"align\": \"MiddleCenter\"\n\t\t\t\t\t\t\t\t},\n                                {\n                                    \"type\":\"Tooltip\",\n                                    \"text\": \"Press this to leave the test\",\n                                    \"position\": \"TopLeft\"\n                                }\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"ItemIcon\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Image\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"imagetype\": \"Simple\",\n\t\t\t\t\t\t\t\t\t\"itemid\": -151838493,\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.4 0.4\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.4 0.4\",\n\t\t\t\t\t\t\t\t\t\"offsetmin\": \"-32 -32\",\n\t\t\t\t\t\t\t\t\t\"offsetmax\": \"32 32\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"ItemIconSkinTest\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Image\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"imagetype\": \"Simple\",\n\t\t\t\t\t\t\t\t\t\"itemid\": -733625651,\n\t\t\t\t\t\t\t\t\t\"skinid\": 13035\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.6 0.6\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.6 0.6\",\n\t\t\t\t\t\t\t\t\t\"offsetmin\": \"-32 -32\",\n\t\t\t\t\t\t\t\t\t\"offsetmax\": \"32 32\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"UpdateLabelTest\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"text\":\"This should go away once you update!\",\n\t\t\t\t\t\t\t\t\t\"font\":\"DroidSansMono.ttf\",\n\t\t\t\t\t\t\t\t\t\"fontSize\":32,\n\t\t\t\t\t\t\t\t\t\"align\": \"MiddleRight\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.4 0.4\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.6 0.6\",\n\n\t\t\t\t\t\t\t\t},\n                                {\n                                    \"type\":\"Tooltip\",\n                                    \"text\": \"This is pretty dope, it also supports emoji!\\nThis is an apple: :apple:\",\n                                    \"tooltipType\": \"AlwaysOnTopEmoji\"\n                                }\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"SteamAvatar\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.RawImage\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"steamid\": \"76561197960279927\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.8 0.8\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.8 0.8\",\n\t\t\t\t\t\t\t\t\t\"offsetmin\": \"-32 -32\",\n\t\t\t\t\t\t\t\t\t\"offsetmax\": \"32 32\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"DontParentThisToAnything\",\n\t\t\t\t\t\t\t\"parent\": \"/ExampleRoot\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.RawImage\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"steamid\": \"76561197960279927\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.8 0.8\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.8 0.8\",\n\t\t\t\t\t\t\t\t\t\"offsetmin\": \"-32 -32\",\n\t\t\t\t\t\t\t\t\t\"offsetmax\": \"32 32\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\n\t\t\t\t\t]\n\t\t\t\t\t");
+	}
+
+	[ServerUserVar]
+	public static void cui_test_update(Arg args)
+	{
+		CommunityEntity.ServerInstance.ClientRPC(RpcTarget.Player("AddUI", args.Connection), "[\t\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.RawImage\",\n\t\t\t\t\t\t\t\t\t\"url\": \"https://files.facepunch.com/paddy/20220405/zipline_01.jpg\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"buttonText\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"text\":\"This text just got updated!\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"ItemIcon\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Image\",\n\t\t\t\t\t\t\t\t\t\"itemid\": -2067472972,\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"Button88\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Button\",\n\t\t\t\t\t\t\t\t\t\"color\": \"0.9 0.3 0.3 0.8\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"UpdateLabelTest\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"enabled\": false,\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t]\n\t\t\t\t\t");
+	}
+
+	[ServerUserVar]
+	public static void endtest(Arg args)
+	{
+		args.ReplyWith("Ending Test!");
+		CommunityEntity.ServerInstance.ClientRPC(RpcTarget.Player("DestroyUI", args.Connection), "TestPanel7766");
+	}
+}
+
+
+using System;
+using System.Collections.Generic;
+using Development.Attributes;
+using Unity.Collections;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+[RequireComponent(typeof(Camera))]
+[RequireComponent(typeof(Camera))]
+[ResetStaticFields]
+[RequireComponent(typeof(Camera))]
+public class CoverageQueries : MonoBehaviour
+{
+	public class BufferSet
+	{
+		public int width;
+
+		public int height;
+
+		public Texture2D inputTexture;
+
+		public RenderTexture resultTexture;
+
+		public Color[] inputData = (Color[])(object)new Color[0];
+
+		public Color32[] resultData = (Color32[])(object)new Color32[0];
+
+		private Material coverageMat;
+
+		private const int MaxAsyncGPUReadbackRequests = 10;
+
+		private Queue<AsyncGPUReadbackRequest> asyncRequests = new Queue<AsyncGPUReadbackRequest>();
+
+		public void Attach(Material coverageMat)
+		{
+			this.coverageMat = coverageMat;
+		}
+
+		public void Dispose(bool data = true)
+		{
+			if ((Object)(object)inputTexture != (Object)null)
+			{
+				Object.DestroyImmediate((Object)(object)inputTexture);
+				inputTexture = null;
+			}
+			if ((Object)(object)resultTexture != (Object)null)
+			{
+				RenderTexture.active = null;
+				resultTexture.Release();
+				Object.DestroyImmediate((Object)(object)resultTexture);
+				resultTexture = null;
+			}
+			if (data)
+			{
+				inputData = (Color[])(object)new Color[0];
+				resultData = (Color32[])(object)new Color32[0];
+			}
+		}
+
+		public bool CheckResize(int count)
+		{
+			//IL_006b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0075: Expected O, but got Unknown
+			//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00b7: Expected O, but got Unknown
+			//IL_013e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_013f: Unknown result type (might be due to invalid IL or missing references)
+			if (count > inputData.Length || ((Object)(object)resultTexture != (Object)null && !resultTexture.IsCreated()))
+			{
+				Dispose(data: false);
+				width = Mathf.CeilToInt(Mathf.Sqrt((float)count));
+				height = Mathf.CeilToInt((float)count / (float)width);
+				inputTexture = new Texture2D(width, height, (TextureFormat)20, false, true);
+				((Object)inputTexture).name = "_Input";
+				((Texture)inputTexture).filterMode = (FilterMode)0;
+				((Texture)inputTexture).wrapMode = (TextureWrapMode)1;
+				resultTexture = new RenderTexture(width, height, 0, (RenderTextureFormat)0, (RenderTextureReadWrite)1);
+				((Object)resultTexture).name = "_Result";
+				((Texture)resultTexture).filterMode = (FilterMode)0;
+				((Texture)resultTexture).wrapMode = (TextureWrapMode)1;
+				resultTexture.useMipMap = false;
+				resultTexture.Create();
+				int num = resultData.Length;
+				int num2 = width * height;
+				Array.Resize(ref inputData, num2);
+				Array.Resize(ref resultData, num2);
+				Color32 val = default(Color32);
+				((Color32)(ref val))..ctor(byte.MaxValue, (byte)0, (byte)0, (byte)0);
+				for (int i = num; i < num2; i++)
+				{
+					resultData[i] = val;
+				}
+				return true;
+			}
+			return false;
+		}
+
+		public void UploadData()
+		{
+			if (inputData.Length != 0)
+			{
+				inputTexture.SetPixels(inputData);
+				inputTexture.Apply();
+			}
+		}
+
+		public void Dispatch(IRasterCommandBuffer cmd)
+		{
+			//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+			if (inputData.Length != 0)
+			{
+				coverageMat.SetTexture("_Input", (Texture)(object)inputTexture);
+				cmd.DrawProcedural(Matrix4x4.identity, coverageMat, 1, (MeshTopology)0, 3, 1);
+			}
+		}
+
+		public void IssueRead()
+		{
+			//IL_001d: Unknown result type (might be due to invalid IL or missing references)
+			if (asyncRequests.Count < 10)
+			{
+				asyncRequests.Enqueue(AsyncGPUReadback.Request((Texture)(object)resultTexture, 0, (Action<AsyncGPUReadbackRequest>)null));
+			}
+		}
+
+		public void GetResults()
+		{
+			//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0016: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003a: Unknown result type (might be due to invalid IL or missing references)
+			//IL_003f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_004e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+			//IL_006c: Unknown result type (might be due to invalid IL or missing references)
+			if (resultData.Length == 0)
+			{
+				return;
+			}
+			while (asyncRequests.Count > 0)
+			{
+				AsyncGPUReadbackRequest val = asyncRequests.Peek();
+				if (((AsyncGPUReadbackRequest)(ref val)).hasError)
+				{
+					asyncRequests.Dequeue();
+					continue;
+				}
+				if (((AsyncGPUReadbackRequest)(ref val)).done)
+				{
+					NativeArray<Color32> data = ((AsyncGPUReadbackRequest)(ref val)).GetData<Color32>(0);
+					for (int i = 0; i < data.Length; i++)
+					{
+						resultData[i] = data[i];
+					}
+					asyncRequests.Dequeue();
+					continue;
+				}
+				break;
+			}
+		}
+	}
+
+	public enum RadiusSpace
+	{
+		ScreenNormalized,
+		World
+	}
+
+	public class Query
+	{
+		public struct Input
+		{
+			public Vector3 position;
+
+			public RadiusSpace radiusSpace;
+
+			public float radius;
+
+			public int sampleCount;
+
+			public float smoothingSpeed;
+		}
+
+		public struct Internal
+		{
+			public int id;
+
+			public bool pendingRemoval;
+
+			public void Reset()
+			{
+				id = -1;
+				pendingRemoval = false;
+			}
+		}
+
+		public struct Result
+		{
+			public int passed;
+
+			public float coverage;
+
+			public float smoothCoverage;
+
+			public float weightedCoverage;
+
+			public float weightedSmoothCoverage;
+
+			public bool originOccluded;
+
+			public int frame;
+
+			public float originVisibility;
+
+			public float originSmoothVisibility;
+
+			public void Reset()
+			{
+				passed = 0;
+				coverage = 0f;
+				smoothCoverage = 0f;
+				weightedCoverage = 0f;
+				weightedSmoothCoverage = 0f;
+				originOccluded = true;
+				frame = -1;
+				originVisibility = 0f;
+				originSmoothVisibility = 0f;
+			}
+		}
+
+		public Input input;
+
+		public Internal intern;
+
+		public Result result;
+
+		public bool IsRegistered => intern.id >= 0;
+	}
+
+	public bool debug;
+
+	public float depthBias = -0.1f;
+}
+
+
+using System;
+using System.Collections.Generic;
+using Unity.Collections;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+public class BufferSet
+{
+	public int width;
+
+	public int height;
+
+	public Texture2D inputTexture;
+
+	public RenderTexture resultTexture;
+
+	public Color[] inputData = (Color[])(object)new Color[0];
+
+	public Color32[] resultData = (Color32[])(object)new Color32[0];
+
+	private Material coverageMat;
+
+	private const int MaxAsyncGPUReadbackRequests = 10;
+
+	private Queue<AsyncGPUReadbackRequest> asyncRequests = new Queue<AsyncGPUReadbackRequest>();
+
+	public void Attach(Material coverageMat)
+	{
+		this.coverageMat = coverageMat;
+	}
+
+	public void Dispose(bool data = true)
+	{
+		if ((Object)(object)inputTexture != (Object)null)
+		{
+			Object.DestroyImmediate((Object)(object)inputTexture);
+			inputTexture = null;
+		}
+		if ((Object)(object)resultTexture != (Object)null)
+		{
+			RenderTexture.active = null;
+			resultTexture.Release();
+			Object.DestroyImmediate((Object)(object)resultTexture);
+			resultTexture = null;
+		}
+		if (data)
+		{
+			inputData = (Color[])(object)new Color[0];
+			resultData = (Color32[])(object)new Color32[0];
+		}
+	}
+
+	public bool CheckResize(int count)
+	{
+		//IL_006b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0075: Expected O, but got Unknown
+		//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b7: Expected O, but got Unknown
+		//IL_013e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_013f: Unknown result type (might be due to invalid IL or missing references)
+		if (count > inputData.Length || ((Object)(object)resultTexture != (Object)null && !resultTexture.IsCreated()))
+		{
+			Dispose(data: false);
+			width = Mathf.CeilToInt(Mathf.Sqrt((float)count));
+			height = Mathf.CeilToInt((float)count / (float)width);
+			inputTexture = new Texture2D(width, height, (TextureFormat)20, false, true);
+			((Object)inputTexture).name = "_Input";
+			((Texture)inputTexture).filterMode = (FilterMode)0;
+			((Texture)inputTexture).wrapMode = (TextureWrapMode)1;
+			resultTexture = new RenderTexture(width, height, 0, (RenderTextureFormat)0, (RenderTextureReadWrite)1);
+			((Object)resultTexture).name = "_Result";
+			((Texture)resultTexture).filterMode = (FilterMode)0;
+			((Texture)resultTexture).wrapMode = (TextureWrapMode)1;
+			resultTexture.useMipMap = false;
+			resultTexture.Create();
+			int num = resultData.Length;
+			int num2 = width * height;
+			Array.Resize(ref inputData, num2);
+			Array.Resize(ref resultData, num2);
+			Color32 val = default(Color32);
+			((Color32)(ref val))..ctor(byte.MaxValue, (byte)0, (byte)0, (byte)0);
+			for (int i = num; i < num2; i++)
+			{
+				resultData[i] = val;
+			}
+			return true;
+		}
+		return false;
+	}
+
+	public void UploadData()
+	{
+		if (inputData.Length != 0)
+		{
+			inputTexture.SetPixels(inputData);
+			inputTexture.Apply();
+		}
+	}
+
+	public void Dispatch(IRasterCommandBuffer cmd)
+	{
+		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+		if (inputData.Length != 0)
+		{
+			coverageMat.SetTexture("_Input", (Texture)(object)inputTexture);
+			cmd.DrawProcedural(Matrix4x4.identity, coverageMat, 1, (MeshTopology)0, 3, 1);
+		}
+	}
+
+	public void IssueRead()
+	{
+		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
+		if (asyncRequests.Count < 10)
+		{
+			asyncRequests.Enqueue(AsyncGPUReadback.Request((Texture)(object)resultTexture, 0, (Action<AsyncGPUReadbackRequest>)null));
+		}
+	}
+
+	public void GetResults()
+	{
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006c: Unknown result type (might be due to invalid IL or missing references)
+		if (resultData.Length == 0)
+		{
+			return;
+		}
+		while (asyncRequests.Count > 0)
+		{
+			AsyncGPUReadbackRequest val = asyncRequests.Peek();
+			if (((AsyncGPUReadbackRequest)(ref val)).hasError)
+			{
+				asyncRequests.Dequeue();
+				continue;
+			}
+			if (((AsyncGPUReadbackRequest)(ref val)).done)
+			{
+				NativeArray<Color32> data = ((AsyncGPUReadbackRequest)(ref val)).GetData<Color32>(0);
+				for (int i = 0; i < data.Length; i++)
+				{
+					resultData[i] = data[i];
+				}
+				asyncRequests.Dequeue();
+				continue;
+			}
+			break;
+		}
+	}
+}
+
+
+public enum RadiusSpace
+{
+	ScreenNormalized,
+	World
+}
+
+
+using UnityEngine;
+
+public class Query
+{
+	public struct Input
+	{
+		public Vector3 position;
+
+		public RadiusSpace radiusSpace;
+
+		public float radius;
+
+		public int sampleCount;
+
+		public float smoothingSpeed;
+	}
+
+	public struct Internal
+	{
+		public int id;
+
+		public bool pendingRemoval;
+
+		public void Reset()
+		{
+			id = -1;
+			pendingRemoval = false;
+		}
+	}
+
+	public struct Result
+	{
+		public int passed;
+
+		public float coverage;
+
+		public float smoothCoverage;
+
+		public float weightedCoverage;
+
+		public float weightedSmoothCoverage;
+
+		public bool originOccluded;
+
+		public int frame;
+
+		public float originVisibility;
+
+		public float originSmoothVisibility;
+
+		public void Reset()
+		{
+			passed = 0;
+			coverage = 0f;
+			smoothCoverage = 0f;
+			weightedCoverage = 0f;
+			weightedSmoothCoverage = 0f;
+			originOccluded = true;
+			frame = -1;
+			originVisibility = 0f;
+			originSmoothVisibility = 0f;
+		}
+	}
+
+	public Input input;
+
+	public Internal intern;
+
+	public Result result;
+
+	public bool IsRegistered => intern.id >= 0;
+}
+
+
+using UnityEngine;
+
+public struct Input
+{
+	public Vector3 position;
+
+	public RadiusSpace radiusSpace;
+
+	public float radius;
+
+	public int sampleCount;
+
+	public float smoothingSpeed;
+}
+
+
+public struct Internal
+{
+	public int id;
+
+	public bool pendingRemoval;
+
+	public void Reset()
+	{
+		id = -1;
+		pendingRemoval = false;
+	}
+}
+
+
+public struct Result
+{
+	public int passed;
+
+	public float coverage;
+
+	public float smoothCoverage;
+
+	public float weightedCoverage;
+
+	public float weightedSmoothCoverage;
+
+	public bool originOccluded;
+
+	public int frame;
+
+	public float originVisibility;
+
+	public float originSmoothVisibility;
+
+	public void Reset()
+	{
+		passed = 0;
+		coverage = 0f;
+		smoothCoverage = 0f;
+		weightedCoverage = 0f;
+		weightedSmoothCoverage = 0f;
+		originOccluded = true;
+		frame = -1;
+		originVisibility = 0f;
+		originSmoothVisibility = 0f;
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+public static class FEasing
+{
+	public enum EFease
+	{
+		EaseInCubic,
+		EaseOutCubic,
+		EaseInOutCubic,
+		EaseInOutElastic,
+		EaseInElastic,
+		EaseOutElastic,
+		EaseInExpo,
+		EaseOutExpo,
+		EaseInOutExpo,
+		Linear
+	}
+
+	public delegate float Function(float s, float e, float v, float extraParameter = 1f);
+
+	public static float EaseInCubic(float start, float end, float value, float ignore = 1f)
+	{
+		end -= start;
+		return end * value * value * value + start;
+	}
+
+	public static float EaseOutCubic(float start, float end, float value, float ignore = 1f)
+	{
+		value -= 1f;
+		end -= start;
+		return end * (value * value * value + 1f) + start;
+	}
+
+	public static float EaseInOutCubic(float start, float end, float value, float ignore = 1f)
+	{
+		value /= 0.5f;
+		end -= start;
+		if (value < 1f)
+		{
+			return end * 0.5f * value * value * value + start;
+		}
+		value -= 2f;
+		return end * 0.5f * (value * value * value + 2f) + start;
+	}
+
+	public static float EaseOutElastic(float start, float end, float value, float rangeMul = 1f)
+	{
+		end -= start;
+		float num = 1f;
+		float num2 = num * 0.3f * rangeMul;
+		float num3 = 0f;
+		if (value == 0f)
+		{
+			return start;
+		}
+		if ((value /= num) == 1f)
+		{
+			return start + end;
+		}
+		float num4;
+		if (num3 == 0f || num3 < Mathf.Abs(end))
+		{
+			num3 = end;
+			num4 = num2 * 0.25f * rangeMul;
+		}
+		else
+		{
+			num4 = num2 / (MathF.PI * 2f) * Mathf.Asin(end / num3);
+		}
+		return num3 * Mathf.Pow(2f, -10f * value * rangeMul) * Mathf.Sin((value * num - num4) * (MathF.PI * 2f) / num2) + end + start;
+	}
+
+	public static float EaseInElastic(float start, float end, float value, float rangeMul = 1f)
+	{
+		end -= start;
+		float num = 1f;
+		float num2 = num * 0.3f * rangeMul;
+		float num3 = 0f;
+		if (value == 0f)
+		{
+			return start;
+		}
+		if ((value /= num) == 1f)
+		{
+			return start + end;
+		}
+		float num4;
+		if (num3 == 0f || num3 < Mathf.Abs(end))
+		{
+			num3 = end;
+			num4 = num2 / 4f * rangeMul;
+		}
+		else
+		{
+			num4 = num2 / (MathF.PI * 2f) * Mathf.Asin(end / num3);
+		}
+		return 0f - num3 * Mathf.Pow(2f, 10f * rangeMul * (value -= 1f)) * Mathf.Sin((value * num - num4) * (MathF.PI * 2f) / num2) + start;
+	}
+
+	public static float EaseInOutElastic(float start, float end, float value, float rangeMul = 1f)
+	{
+		end -= start;
+		float num = 1f;
+		float num2 = num * 0.3f * rangeMul;
+		float num3 = 0f;
+		if (value == 0f)
+		{
+			return start;
+		}
+		if ((value /= num * 0.5f) == 2f)
+		{
+			return start + end;
+		}
+		float num4;
+		if (num3 == 0f || num3 < Mathf.Abs(end))
+		{
+			num3 = end;
+			num4 = num2 / 4f * rangeMul;
+		}
+		else
+		{
+			num4 = num2 / (MathF.PI * 2f) * Mathf.Asin(end / num3);
+		}
+		if (value < 1f)
+		{
+			return -0.5f * (num3 * Mathf.Pow(2f, 10f * (value -= 1f)) * Mathf.Sin((value * num - num4) * (MathF.PI * 2f) / num2)) + start;
+		}
+		return num3 * Mathf.Pow(2f, -10f * rangeMul * (value -= 1f)) * Mathf.Sin((value * num - num4) * (MathF.PI * 2f) / num2) * 0.5f + end + start;
+	}
+
+	public static float EaseInExpo(float start, float end, float value, float ignore = 1f)
+	{
+		end -= start;
+		return end * Mathf.Pow(2f, 10f * (value - 1f)) + start;
+	}
+
+	public static float EaseOutExpo(float start, float end, float value, float ignore = 1f)
+	{
+		end -= start;
+		return end * (0f - Mathf.Pow(2f, -10f * value) + 1f) + start;
+	}
+
+	public static float EaseInOutExpo(float start, float end, float value, float ignore = 1f)
+	{
+		value /= 0.5f;
+		end -= start;
+		if (value < 1f)
+		{
+			return end * 0.5f * Mathf.Pow(2f, 10f * (value - 1f)) + start;
+		}
+		value -= 1f;
+		return end * 0.5f * (0f - Mathf.Pow(2f, -10f * value) + 2f) + start;
+	}
+
+	public static float Linear(float start, float end, float value, float ignore = 1f)
+	{
+		return Mathf.Lerp(start, end, value);
+	}
+
+	public static Function GetEasingFunction(EFease easingFunction)
+	{
+		return easingFunction switch
+		{
+			EFease.EaseInCubic => EaseInCubic, 
+			EFease.EaseOutCubic => EaseOutCubic, 
+			EFease.EaseInOutCubic => EaseInOutCubic, 
+			EFease.EaseInElastic => EaseInElastic, 
+			EFease.EaseOutElastic => EaseOutElastic, 
+			EFease.EaseInOutElastic => EaseInOutElastic, 
+			EFease.EaseInExpo => EaseInExpo, 
+			EFease.EaseOutExpo => EaseOutExpo, 
+			EFease.EaseInOutExpo => EaseInOutExpo, 
+			EFease.Linear => Linear, 
+			_ => null, 
+		};
+	}
+}
+
+
+public enum EFease
+{
+	EaseInCubic,
+	EaseOutCubic,
+	EaseInOutCubic,
+	EaseInOutElastic,
+	EaseInElastic,
+	EaseOutElastic,
+	EaseInExpo,
+	EaseOutExpo,
+	EaseInOutExpo,
+	Linear
+}
+
+
+public delegate float Function(float s, float e, float v, float extraParameter = 1f);
+
+
+using UnityEngine;
+
+public class FHierarchyIcons
+{
+	static FHierarchyIcons()
+	{
+	}
+
+	private static void EvaluateIcons(int instanceId, Rect selectionRect)
+	{
+	}
+
+	private static void DrawIcon(string texName, Rect rect)
+	{
+	}
+
+	private static Texture2D GetTex(string name)
+	{
+		return null;
+	}
+}
+
+
+public interface IFHierarchyIcon
+{
+	string EditorIconPath { get; }
+}
+
+
+using System;
+using UnityEngine;
+
+public static class FSceneIcons
+{
+	public static void SetGizmoIconEnabled(MonoBehaviour beh, bool on)
+	{
+		if (!((Object)(object)beh == (Object)null))
+		{
+			SetGizmoIconEnabled(((object)beh).GetType(), on);
+		}
+	}
+
+	public static void SetGizmoIconEnabled(Type type, bool on)
+	{
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_FixedCurveWindowAttribute : PropertyAttribute
+{
+	public float StartTime;
+
+	public float EndTime;
+
+	public float StartValue;
+
+	public float EndValue;
+
+	public Color Color;
+
+	public FPD_FixedCurveWindowAttribute(float startTime = 0f, float startValue = 0f, float endTime = 1f, float endValue = 1f, float r = 0f, float g = 1f, float b = 1f, float a = 1f)
+	{
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+		StartTime = startTime;
+		StartValue = startValue;
+		EndTime = endTime;
+		EndValue = endValue;
+		Color = new Color(r, g, b, a);
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_FoldableAttribute : PropertyAttribute
+{
+	public string FoldVariable;
+
+	public FPD_FoldableAttribute(string boolFoldVariable)
+	{
+		FoldVariable = boolFoldVariable;
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_HeaderAttribute : PropertyAttribute
+{
+	public string HeaderText;
+
+	public float UpperPadding;
+
+	public float BottomPadding;
+
+	public float Height;
+
+	public FPD_HeaderAttribute(string headerText, float upperPadding = 6f, float bottomPadding = 4f, int addHeight = 2)
+	{
+		HeaderText = headerText;
+		UpperPadding = upperPadding;
+		BottomPadding = bottomPadding;
+		Height = addHeight;
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Property | AttributeTargets.Field, Inherited = true)]
+public class FPD_HideOnBoolAttribute : PropertyAttribute
+{
+	public string BoolVarName = "";
+
+	public bool HideInInspector;
+
+	public FPD_HideOnBoolAttribute(string boolVariableName)
+	{
+		BoolVarName = boolVariableName;
+		HideInInspector = false;
+	}
+
+	public FPD_HideOnBoolAttribute(string conditionalSourceField, bool hideInInspector)
+	{
+		BoolVarName = conditionalSourceField;
+		HideInInspector = hideInInspector;
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_LayersAttribute : PropertyAttribute
+{
+}
+
+
+using UnityEngine;
+
+public class FPD_MinMaxSliderAttribute : PropertyAttribute
+{
+	public float MinValue = -60f;
+
+	public float MaxValue = 60f;
+
+	public FPD_MinMaxSliderAttribute(int min, int max)
+	{
+		MinValue = min;
+		MaxValue = max;
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_OverridableFloatAttribute : PropertyAttribute
+{
+	public string BoolVarName;
+
+	public string TargetVarName;
+
+	public int LabelWidth;
+
+	public FPD_OverridableFloatAttribute(string boolVariableName, string targetVariableName, int labelWidth = 90)
+	{
+		BoolVarName = boolVariableName;
+		TargetVarName = targetVariableName;
+		LabelWidth = labelWidth;
+	}
+}
+
+
+using UnityEngine;
+
+public class BackgroundColorAttribute : PropertyAttribute
+{
+	public float r;
+
+	public float g;
+
+	public float b;
+
+	public float a;
+
+	public Color Color => new Color(r, g, b, a);
+
+	public BackgroundColorAttribute()
+	{
+		r = (g = (b = (a = 1f)));
+	}
+
+	public BackgroundColorAttribute(float aR, float aG, float aB, float aA)
+	{
+		r = aR;
+		g = aG;
+		b = aB;
+		a = aA;
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_WidthAttribute : PropertyAttribute
+{
+	public float LabelWidth;
+
+	public FPD_WidthAttribute(int labelWidth)
+	{
+		LabelWidth = labelWidth;
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_IndentAttribute : PropertyAttribute
+{
+	public int IndentCount = 1;
+
+	public int LabelsWidth;
+
+	public int SpaceAfter;
+
+	public FPD_IndentAttribute(int indent = 1, int labelsWidth = 0, int spaceAfter = 0)
+	{
+		IndentCount = indent;
+		LabelsWidth = labelsWidth;
+		SpaceAfter = spaceAfter;
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_HorizontalLineAttribute : PropertyAttribute
+{
+	public Color color;
+
+	public FPD_HorizontalLineAttribute(float r = 0.55f, float g = 0.55f, float b = 0.55f, float a = 0.7f)
+	{
+		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		color = new Color(r, g, b, a);
+	}
+}
+
+
+using UnityEngine;
+
+public class FPD_PercentageAttribute : PropertyAttribute
+{
+	public enum SuffixMode
+	{
+		From0to100,
+		PercentageUnclamped,
+		FromMinToMax,
+		FromMinToMaxRounded
+	}
+
+	public readonly float Min;
+
+	public readonly float Max;
+
+	public readonly string Suffix;
+
+	public readonly bool from0to100;
+
+	public readonly bool editableValue;
+
+	public readonly bool basic;
+
+	public FPD_PercentageAttribute(float min, float max, bool goOver100Perc = false, bool editable = true, string suffix = "%", bool basicFromTo = false)
+	{
+		Min = min;
+		Max = max;
+		from0to100 = !goOver100Perc;
+		editableValue = editable;
+		Suffix = suffix;
+		basic = basicFromTo;
+	}
+}
+
+
+public enum SuffixMode
+{
+	From0to100,
+	PercentageUnclamped,
+	FromMinToMax,
+	FromMinToMaxRounded
+}
+
+
+using UnityEngine;
+
+public class FPD_SuffixAttribute : PropertyAttribute
+{
+	public enum SuffixMode
+	{
+		From0to100,
+		PercentageUnclamped,
+		FromMinToMax,
+		FromMinToMaxRounded
+	}
+
+	public readonly float Min;
+
+	public readonly float Max;
+
+	public readonly SuffixMode Mode;
+
+	public readonly string Suffix;
+
+	public readonly bool editableValue;
+
+	public readonly int widerField;
+
+	public FPD_SuffixAttribute(float min, float max, SuffixMode mode = SuffixMode.From0to100, string suffix = "%", bool editable = true, int wider = 0)
+	{
+		Min = min;
+		Max = max;
+		Mode = mode;
+		Suffix = suffix;
+		editableValue = editable;
+		widerField = wider;
+	}
+}
+
+
+public enum SuffixMode
+{
+	From0to100,
+	PercentageUnclamped,
+	FromMinToMax,
+	FromMinToMaxRounded
+}
+
+
+using UnityEngine;
+
+public class FPD_TabAttribute : PropertyAttribute
+{
+	public string HeaderText;
+
+	public float R;
+
+	public float G;
+
+	public float B;
+
+	public string IconContent;
+
+	public string ResourcesIconPath;
+
+	public int IconSize;
+
+	public string FoldVariable;
+
+	public FPD_TabAttribute(string headerText, float r = 0.5f, float g = 0.5f, float b = 1f, string iconContent = "", string resourcesIconPath = "", int iconSize = 24, string foldVariable = "")
+	{
+		HeaderText = headerText;
+		R = r;
+		G = g;
+		B = b;
+		IconContent = iconContent;
+		ResourcesIconPath = resourcesIconPath;
+		IconSize = iconSize;
+		FoldVariable = foldVariable;
+	}
+}
+
+
+using UnityEngine;
+
+public class ExplosionDemoGUI : MonoBehaviour
+{
+	public GameObject[] Prefabs;
+
+	public float reactivateTime = 4f;
+
+	public Light Sun;
+
+	private int currentNomber;
+
+	private GameObject currentInstance;
+
+	private GUIStyle guiStyleHeader = new GUIStyle();
+
+	private float sunIntensity;
+
+	private float dpiScale;
+
+	private void Start()
+	{
+		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
+		if (Screen.dpi < 1f)
+		{
+			dpiScale = 1f;
+		}
+		if (Screen.dpi < 200f)
+		{
+			dpiScale = 1f;
+		}
+		else
+		{
+			dpiScale = Screen.dpi / 200f;
+		}
+		guiStyleHeader.fontSize = (int)(15f * dpiScale);
+		guiStyleHeader.normal.textColor = new Color(0.15f, 0.15f, 0.15f);
+		currentInstance = Object.Instantiate<GameObject>(Prefabs[currentNomber], ((Component)this).transform.position, default(Quaternion));
+		currentInstance.AddComponent<ExplosionDemoReactivator>().TimeDelayToReactivate = reactivateTime;
+		sunIntensity = Sun.intensity;
+	}
+
+	private void OnGUI()
+	{
+		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0121: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0166: Unknown result type (might be due to invalid IL or missing references)
+		if (GUI.Button(new Rect(10f * dpiScale, 15f * dpiScale, 135f * dpiScale, 37f * dpiScale), "PREVIOUS EFFECT"))
+		{
+			ChangeCurrent(-1);
+		}
+		if (GUI.Button(new Rect(160f * dpiScale, 15f * dpiScale, 135f * dpiScale, 37f * dpiScale), "NEXT EFFECT"))
+		{
+			ChangeCurrent(1);
+		}
+		sunIntensity = GUI.HorizontalSlider(new Rect(10f * dpiScale, 70f * dpiScale, 285f * dpiScale, 15f * dpiScale), sunIntensity, 0f, 0.6f);
+		Sun.intensity = sunIntensity;
+		GUI.Label(new Rect(300f * dpiScale, 70f * dpiScale, 30f * dpiScale, 30f * dpiScale), "SUN INTENSITY", guiStyleHeader);
+		GUI.Label(new Rect(400f * dpiScale, 15f * dpiScale, 100f * dpiScale, 20f * dpiScale), "Prefab name is \"" + ((Object)Prefabs[currentNomber]).name + "\"  \r\nHold any mouse button that would move the camera", guiStyleHeader);
+	}
+
+	private void ChangeCurrent(int delta)
+	{
+		//IL_006f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0076: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007c: Unknown result type (might be due to invalid IL or missing references)
+		currentNomber += delta;
+		if (currentNomber > Prefabs.Length - 1)
+		{
+			currentNomber = 0;
+		}
+		else if (currentNomber < 0)
+		{
+			currentNomber = Prefabs.Length - 1;
+		}
+		if ((Object)(object)currentInstance != (Object)null)
+		{
+			Object.Destroy((Object)(object)currentInstance);
+		}
+		currentInstance = Object.Instantiate<GameObject>(Prefabs[currentNomber], ((Component)this).transform.position, default(Quaternion));
+		currentInstance.AddComponent<ExplosionDemoReactivator>().TimeDelayToReactivate = reactivateTime;
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+public class ExplosionDemoReactivator : MonoBehaviour
+{
+	public float TimeDelayToReactivate = 3f;
+
+	private void Start()
+	{
+		((FacepunchBehaviour)SingletonComponent<InvokeHandler>.Instance).InvokeRepeating((Action)Reactivate, 0f, TimeDelayToReactivate);
+	}
+
+	private void Reactivate()
+	{
+		Transform[] componentsInChildren = ((Component)this).GetComponentsInChildren<Transform>();
+		foreach (Transform obj in componentsInChildren)
+		{
+			((Component)obj).gameObject.SetActive(false);
+			((Component)obj).gameObject.SetActive(true);
+		}
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+public class ExplosionPlatformActivator : MonoBehaviour
+{
+	public GameObject Effect;
+
+	public float TimeDelay;
+
+	public float DefaultRepeatTime = 5f;
+
+	public float NearRepeatTime = 3f;
+
+	private float currentTime;
+
+	private float currentRepeatTime;
+
+	private bool canUpdate;
+
+	private void Start()
+	{
+		currentRepeatTime = DefaultRepeatTime;
+		((FacepunchBehaviour)SingletonComponent<InvokeHandler>.Instance).Invoke((Action)Init, TimeDelay);
+	}
+
+	private void Init()
+	{
+		canUpdate = true;
+		Effect.SetActive(true);
+	}
+
+	private void Update()
+	{
+		if (canUpdate && !((Object)(object)Effect == (Object)null))
+		{
+			currentTime += Time.deltaTime;
+			if (currentTime > currentRepeatTime)
+			{
+				currentTime = 0f;
+				Effect.SetActive(false);
+				Effect.SetActive(true);
+			}
+		}
+	}
+
+	private void OnTriggerEnter(Collider coll)
+	{
+		currentRepeatTime = NearRepeatTime;
+	}
+
+	private void OnTriggerExit(Collider other)
+	{
+		currentRepeatTime = DefaultRepeatTime;
+	}
+}
+
+
+using UnityEngine;
+
+public class ExplosionsFPS : MonoBehaviour
+{
+	private readonly GUIStyle guiStyleHeader = new GUIStyle();
+
+	private float timeleft;
+
+	private float fps;
+
+	private int frames;
+
+	private void Awake()
+	{
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+		guiStyleHeader.fontSize = 14;
+		guiStyleHeader.normal.textColor = new Color(1f, 1f, 1f);
+	}
+
+	private void OnGUI()
+	{
+		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
+		GUI.Label(new Rect(0f, 0f, 30f, 30f), "FPS: " + (int)fps, guiStyleHeader);
+	}
+
+	private void Update()
+	{
+		timeleft -= Time.deltaTime;
+		frames++;
+		if ((double)timeleft <= 0.0)
+		{
+			fps = frames;
+			timeleft = 1f;
+			frames = 0;
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public class ExplosionsBillboard : MonoBehaviour, IClientComponent
+{
+	public Camera Camera;
+
+	public bool Active = true;
+
+	public bool AutoInitCamera = true;
+}
+
+
+using UnityEngine;
+
+public class ExplosionsDeactivateRendererByTime : MonoBehaviour, IClientComponent
+{
+	public float TimeDelay = 1f;
+}
+
+
 using UnityEngine;
 
 public class ExplosionsLightCurves : MonoBehaviour, IClientComponent
@@ -6235,6 +8215,18 @@ public class SkinViewer2 : SingletonComponent<SkinViewer2>
 	private SkinViewerRenderSettings tattooTemplateSettings;
 
 	[SerializeField]
+	private SkinViewerRenderSettings wallTemplateSettings;
+
+	[SerializeField]
+	private SkinViewerRenderSettings floorTemplateSettings;
+
+	[SerializeField]
+	private SkinViewerRenderSettings ceilingTemplateSettings;
+
+	[SerializeField]
+	private SkinViewerRenderSettings emojiTemplateSettings;
+
+	[SerializeField]
 	private Vector3 charmSpawnPos;
 
 	[SerializeField]
@@ -6279,6 +8271,10 @@ public class SkinViewer2 : SingletonComponent<SkinViewer2>
 	private GameObject currentCharmWorldModel;
 
 	private readonly List<TattooStencilItem> currentTattooStencils = new List<TattooStencilItem>();
+
+	private readonly List<ItemSkin> currentSprays = new List<ItemSkin>();
+
+	private RustEmojiConfig currentEmoji;
 
 	private bool currentItemIsMelee;
 
@@ -6350,6 +8346,25 @@ public class SkinViewerBackdrop : MonoBehaviour
 {
 	[SerializeField]
 	private Material backdropMaterial;
+}
+
+
+using TMPro;
+using UnityEngine;
+using UnityEngine.Video;
+
+public class SkinViewerEmojiPreview : MonoBehaviour, IClientComponent
+{
+	[SerializeField]
+	private EmojiController emoji;
+
+	[Tooltip("Shows the code players type in chat")]
+	[SerializeField]
+	private TMP_Text title;
+
+	[Tooltip("Plays an emoji's preview video at its own size")]
+	[SerializeField]
+	private VideoPlayer previewPlayer;
 }
 
 
@@ -6447,6 +8462,33 @@ public class SkinViewerRenderSettings : MonoBehaviour
 	public bool limitHorizontalRotation;
 
 	public float maxRotationAngle = 15f;
+}
+
+
+using UnityEngine;
+
+public class SkinViewerSprayPreview : MonoBehaviour, IClientComponent
+{
+	[Tooltip("Its last material draws the spray from UV2")]
+	[SerializeField]
+	private Renderer wall;
+
+	[Tooltip("Hidden while a spray shows")]
+	[SerializeField]
+	private Renderer wallpaper;
+
+	[SerializeField]
+	private Light sprayHighlight;
+
+	[SerializeField]
+	private Vector2 wallMiddleUv2 = new Vector2(0.5f, 0.5f);
+
+	[SerializeField]
+	private float uv2PerMetre = 0.308f;
+
+	[Tooltip("Seconds on each spray of a pack")]
+	[SerializeField]
+	private float interval = 4f;
 }
 
 
@@ -19969,7 +22011,7 @@ public class CameraRenderer : IPooled
 			val.grade = (int)buildingBlock.grade;
 			val.skin = buildingBlock.skinID;
 			val.modelState = buildingBlock.modelState;
-			val.color = buildingBlock.customColour;
+			val.color = buildingBlock.colorId;
 			val.wallpaperSkin = buildingBlock.wallpaperID;
 			val.wallpaperSkin2 = buildingBlock.wallpaperID2;
 			val.wallpaperRotation = buildingBlock.wallpaperRotation;
@@ -20335,7 +22377,7 @@ public class CameraRenderer : IPooled
 		}
 		if (ent is BuildingBlock buildingBlock)
 		{
-			if (buildingBlock.grade == (BuildingGrade.Enum)sent.grade && buildingBlock.skinID == sent.skin && buildingBlock.modelState == sent.modelState && buildingBlock.customColour == sent.color && buildingBlock.wallpaperID == sent.wallpaperSkin && buildingBlock.wallpaperID2 == sent.wallpaperSkin2 && buildingBlock.wallpaperRotation == sent.wallpaperRotation)
+			if (buildingBlock.grade == (BuildingGrade.Enum)sent.grade && buildingBlock.skinID == sent.skin && buildingBlock.modelState == sent.modelState && buildingBlock.colorId == sent.color && buildingBlock.wallpaperID == sent.wallpaperSkin && buildingBlock.wallpaperID2 == sent.wallpaperSkin2 && buildingBlock.wallpaperRotation == sent.wallpaperRotation)
 			{
 				return buildingBlock.wallpaperRotation2 == sent.wallpaperRotation2;
 			}
@@ -28493,9 +30535,9 @@ using Unity.Collections;
 public static class TerrainTopologyMapJobUtil
 {
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-	internal delegate int OrRadius_00009016$PostfixBurstDelegate(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask);
+	internal delegate int OrRadius_00009127$PostfixBurstDelegate(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask);
 
-	internal static class OrRadius_00009016$BurstDirectCall
+	internal static class OrRadius_00009127$BurstDirectCall
 	{
 		private static IntPtr Pointer;
 
@@ -28506,7 +30548,7 @@ public static class TerrainTopologyMapJobUtil
 			//IL_001b: Unknown result type (might be due to invalid IL or missing references)
 			if (Pointer == (IntPtr)0)
 			{
-				Pointer = BurstCompiler.CompileFunctionPointer<OrRadius_00009016$PostfixBurstDelegate>((OrRadius_00009016$PostfixBurstDelegate)OrRadius).Value;
+				Pointer = BurstCompiler.CompileFunctionPointer<OrRadius_00009127$PostfixBurstDelegate>((OrRadius_00009127$PostfixBurstDelegate)OrRadius).Value;
 			}
 			P_0 = Pointer;
 		}
@@ -28533,9 +30575,9 @@ public static class TerrainTopologyMapJobUtil
 	}
 
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-	internal delegate int AnyRadius_00009017$PostfixBurstDelegate(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask);
+	internal delegate int AnyRadius_00009128$PostfixBurstDelegate(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask);
 
-	internal static class AnyRadius_00009017$BurstDirectCall
+	internal static class AnyRadius_00009128$BurstDirectCall
 	{
 		private static IntPtr Pointer;
 
@@ -28546,7 +30588,7 @@ public static class TerrainTopologyMapJobUtil
 			//IL_001b: Unknown result type (might be due to invalid IL or missing references)
 			if (Pointer == (IntPtr)0)
 			{
-				Pointer = BurstCompiler.CompileFunctionPointer<AnyRadius_00009017$PostfixBurstDelegate>((AnyRadius_00009017$PostfixBurstDelegate)AnyRadius).Value;
+				Pointer = BurstCompiler.CompileFunctionPointer<AnyRadius_00009128$PostfixBurstDelegate>((AnyRadius_00009128$PostfixBurstDelegate)AnyRadius).Value;
 			}
 			P_0 = Pointer;
 		}
@@ -28573,17 +30615,17 @@ public static class TerrainTopologyMapJobUtil
 	}
 
 	[BurstCompile(/*Could not decode attribute arguments.*/)]
-	[MonoPInvokeCallback(typeof(TerrainTopologyMapJobs.OrRadius_00009016$PostfixBurstDelegate))]
+	[MonoPInvokeCallback(typeof(TerrainTopologyMapJobs.OrRadius_00009127$PostfixBurstDelegate))]
 	public static int OrRadius(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask)
 	{
-		return OrRadius_00009016$BurstDirectCall.Invoke(in topology, x_min, x_mid, x_max, z_min, z_mid, z_max, radius, mask);
+		return OrRadius_00009127$BurstDirectCall.Invoke(in topology, x_min, x_mid, x_max, z_min, z_mid, z_max, radius, mask);
 	}
 
 	[BurstCompile(/*Could not decode attribute arguments.*/)]
-	[MonoPInvokeCallback(typeof(TerrainTopologyMapJobs.AnyRadius_00009017$PostfixBurstDelegate))]
+	[MonoPInvokeCallback(typeof(TerrainTopologyMapJobs.AnyRadius_00009128$PostfixBurstDelegate))]
 	public static int AnyRadius(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask)
 	{
-		return AnyRadius_00009017$BurstDirectCall.Invoke(in topology, x_min, x_mid, x_max, z_min, z_mid, z_max, radius, mask);
+		return AnyRadius_00009128$BurstDirectCall.Invoke(in topology, x_min, x_mid, x_max, z_min, z_mid, z_max, radius, mask);
 	}
 
 	public static int GetTopologyRadius(in TerrainTopologyHierarchy.Query topology, float terrainOneOverSizeX, float radius, float normX, float normZ, int mask = -1, bool stopOnAny = false)
@@ -28652,13 +30694,13 @@ public static class TerrainTopologyMapJobUtil
 using System.Runtime.InteropServices;
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-internal delegate int OrRadius_00009016$PostfixBurstDelegate(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask);
+internal delegate int OrRadius_00009127$PostfixBurstDelegate(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask);
 
 
 using System;
 using Unity.Burst;
 
-internal static class OrRadius_00009016$BurstDirectCall
+internal static class OrRadius_00009127$BurstDirectCall
 {
 	private static IntPtr Pointer;
 
@@ -28669,7 +30711,7 @@ internal static class OrRadius_00009016$BurstDirectCall
 		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
 		if (Pointer == (IntPtr)0)
 		{
-			Pointer = BurstCompiler.CompileFunctionPointer<OrRadius_00009016$PostfixBurstDelegate>((OrRadius_00009016$PostfixBurstDelegate)OrRadius).Value;
+			Pointer = BurstCompiler.CompileFunctionPointer<OrRadius_00009127$PostfixBurstDelegate>((OrRadius_00009127$PostfixBurstDelegate)OrRadius).Value;
 		}
 		P_0 = Pointer;
 	}
@@ -28699,13 +30741,13 @@ internal static class OrRadius_00009016$BurstDirectCall
 using System.Runtime.InteropServices;
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-internal delegate int AnyRadius_00009017$PostfixBurstDelegate(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask);
+internal delegate int AnyRadius_00009128$PostfixBurstDelegate(in TerrainTopologyHierarchy.Query topology, int x_min, int x_mid, int x_max, int z_min, int z_mid, int z_max, float radius, int mask);
 
 
 using System;
 using Unity.Burst;
 
-internal static class AnyRadius_00009017$BurstDirectCall
+internal static class AnyRadius_00009128$BurstDirectCall
 {
 	private static IntPtr Pointer;
 
@@ -28716,7 +30758,7 @@ internal static class AnyRadius_00009017$BurstDirectCall
 		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
 		if (Pointer == (IntPtr)0)
 		{
-			Pointer = BurstCompiler.CompileFunctionPointer<AnyRadius_00009017$PostfixBurstDelegate>((AnyRadius_00009017$PostfixBurstDelegate)AnyRadius).Value;
+			Pointer = BurstCompiler.CompileFunctionPointer<AnyRadius_00009128$PostfixBurstDelegate>((AnyRadius_00009128$PostfixBurstDelegate)AnyRadius).Value;
 		}
 		P_0 = Pointer;
 	}
@@ -29940,1064 +31982,6 @@ public struct ComputeBoundsJob : IJob
 		}
 		Bounds[0] = val;
 		Bounds[1] = val2;
-	}
-}
-
-
-using Unity.Burst;
-using Unity.Collections;
-using Unity.Jobs;
-using Unity.Mathematics;
-
-[BurstCompile(/*Could not decode attribute arguments.*/)]
-public struct SilhouetteSweepJob : IJobParallelFor
-{
-	[ReadOnly]
-	[NativeDisableParallelForRestriction]
-	public NativeArray<float4> Segments;
-
-	[ReadOnly]
-	[NativeDisableParallelForRestriction]
-	public NativeArray<float2> Bounds;
-
-	[ReadOnly]
-	public NativeArray<float2> Directions;
-
-	[WriteOnly]
-	public NativeArray<float> BestT;
-
-	public void Execute(int index)
-	{
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0062: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0067: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0069: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0077: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0099: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00af: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00cb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d9: Unknown result type (might be due to invalid IL or missing references)
-		float2 val = (Bounds[0] + Bounds[1]) * 0.5f;
-		float2 val2 = Directions[index];
-		float num = -1f;
-		for (int i = 0; i < Segments.Length; i++)
-		{
-			float4 val3 = Segments[i];
-			float2 xy = ((float4)(ref val3)).xy;
-			float2 val4 = ((float4)(ref val3)).zw - xy;
-			float num2 = val2.x * val4.y - val2.y * val4.x;
-			if (!(math.abs(num2) < 1E-09f))
-			{
-				float2 val5 = xy - val;
-				float num3 = (val5.x * val4.y - val5.y * val4.x) / num2;
-				float num4 = (val5.x * val2.y - val5.y * val2.x) / num2;
-				if (num3 > 0f && num4 >= 0f && num4 <= 1f && num3 > num)
-				{
-					num = num3;
-				}
-			}
-		}
-		BestT[index] = num;
-	}
-}
-
-
-using System;
-using System.Runtime.CompilerServices;
-using Unity.Collections;
-using Unity.Collections.LowLevel.Unsafe;
-using Unity.Mathematics;
-
-public struct GridDefinition
-{
-	[NativeDisableContainerSafetyRestriction]
-	public ReadOnly<NativeBitArray> OcclusionSubGridBlocked;
-
-	public int3 ChunkCount;
-
-	public int3 SubChunkCount;
-
-	public bool IsValidGrid(int3 p)
-	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		if (p.x < 0 || p.y < 0 || p.z < 0)
-		{
-			return false;
-		}
-		if (p.x >= ChunkCount.x || p.y >= ChunkCount.y || p.z >= ChunkCount.z)
-		{
-			return false;
-		}
-		return true;
-	}
-
-	public bool IsValidSubGrid(int3 p)
-	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		if (p.x < 0 || p.y < 0 || p.z < 0)
-		{
-			return false;
-		}
-		if (p.x >= SubChunkCount.x || p.y >= SubChunkCount.y || p.z >= SubChunkCount.z)
-		{
-			return false;
-		}
-		return true;
-	}
-
-	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	public int GetGridIndex(int x, int y, int z)
-	{
-		return z * ChunkCount.x * ChunkCount.y + y * ChunkCount.z + x;
-	}
-
-	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	public bool IsBlocked(int3 p)
-	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000d: Unknown result type (might be due to invalid IL or missing references)
-		return IsBlocked(p.x, p.y, p.z);
-	}
-
-	private bool IsBlocked(int x, int y, int z)
-	{
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0044: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
-		int result;
-		int num = Math.DivRem(x, 8, out result);
-		int result2;
-		int num2 = Math.DivRem(y, 8, out result2);
-		int result3;
-		int num3 = Math.DivRem(z, 8, out result3);
-		int gridIndex = GetGridIndex(num, num2, num3);
-		NativeBitArray val = (NativeBitArray)(IsValidGrid(math.int3(num, num2, num3)) ? OcclusionSubGridBlocked[gridIndex] : default(NativeBitArray));
-		int num4 = result3 * 8 * 8 + result2 * 8 + result;
-		if (((NativeBitArray)(ref val)).IsCreated)
-		{
-			return ((NativeBitArray)(ref val)).IsSet(num4);
-		}
-		return false;
-	}
-}
-
-
-using System.Runtime.InteropServices;
-using ServerOcclusionJobs;
-using Unity.Collections;
-using Unity.Mathematics;
-using UnityEngine;
-
-[StructLayout(LayoutKind.Sequential, Size = 1)]
-public struct Algorithm
-{
-	public static bool Trace(int3 from, int3 to, in GridDefinition gridDef, int blockedGridThreshold, int neighbourThreshold, bool useNeighbourThresholds)
-	{
-		//IL_0004: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0046: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01d8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01de: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_015d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0163: Unknown result type (might be due to invalid IL or missing references)
-		int num = 0;
-		int neighboursChecked = 0;
-		int num2 = from.x;
-		int num3 = from.y;
-		int num4 = from.z;
-		int x = to.x;
-		int y = to.y;
-		int z = to.z;
-		int num5 = x - from.x;
-		int num6 = y - from.y;
-		int num7 = z - from.z;
-		int num8 = Mathf.Abs(num5);
-		int num9 = Mathf.Abs(num6);
-		int num10 = Mathf.Abs(num7);
-		int num11 = num8 << 1;
-		int num12 = num9 << 1;
-		int num13 = num10 << 1;
-		int num14 = ((num5 >= 0) ? 1 : (-1));
-		int num15 = ((num6 >= 0) ? 1 : (-1));
-		int num16 = ((num7 >= 0) ? 1 : (-1));
-		int3 nStep = -math.int3(num14, num15, num16);
-		if (num8 >= num9 && num8 >= num10)
-		{
-			int num17 = num12 - num8;
-			int num18 = num13 - num8;
-			for (int i = 0; i < num8; i++)
-			{
-				if (!AddToGridArea(new int3(num2, num3, num4), in gridDef, nStep, ref neighboursChecked, useNeighbourThresholds, neighbourThreshold) && ++num > blockedGridThreshold)
-				{
-					return true;
-				}
-				if (num17 > 0)
-				{
-					num3 += num15;
-					num17 -= num11;
-				}
-				if (num18 > 0)
-				{
-					num4 += num16;
-					num18 -= num11;
-				}
-				num17 += num12;
-				num18 += num13;
-				num2 += num14;
-			}
-		}
-		else if (num9 >= num8 && num9 >= num10)
-		{
-			int num17 = num11 - num9;
-			int num18 = num13 - num9;
-			for (int j = 0; j < num9; j++)
-			{
-				if (!AddToGridArea(new int3(num2, num3, num4), in gridDef, nStep, ref neighboursChecked, useNeighbourThresholds, neighbourThreshold) && ++num > blockedGridThreshold)
-				{
-					return true;
-				}
-				if (num17 > 0)
-				{
-					num2 += num14;
-					num17 -= num12;
-				}
-				if (num18 > 0)
-				{
-					num4 += num16;
-					num18 -= num12;
-				}
-				num17 += num11;
-				num18 += num13;
-				num3 += num15;
-			}
-		}
-		else
-		{
-			int num17 = num12 - num10;
-			int num18 = num11 - num10;
-			for (int k = 0; k < num10; k++)
-			{
-				if (!AddToGridArea(new int3(num2, num3, num4), in gridDef, nStep, ref neighboursChecked, useNeighbourThresholds, neighbourThreshold) && ++num > blockedGridThreshold)
-				{
-					return true;
-				}
-				if (num17 > 0)
-				{
-					num3 += num15;
-					num17 -= num13;
-				}
-				if (num18 > 0)
-				{
-					num2 += num14;
-					num18 -= num13;
-				}
-				num17 += num12;
-				num18 += num11;
-				num4 += num16;
-			}
-		}
-		return false;
-	}
-
-	public static bool Gather(int3 from, int3 to, in GridDefinition gridDef, int blockedGridThreshold, int neighbourThreshold, bool useNeighbourThresholds, NativeList<(int3, Color)> cells)
-	{
-		//IL_0004: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0046: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0228: Unknown result type (might be due to invalid IL or missing references)
-		//IL_022b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0233: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00da: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00dd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_023e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0240: Unknown result type (might be due to invalid IL or missing references)
-		//IL_018a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_018d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0195: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a2: Unknown result type (might be due to invalid IL or missing references)
-		int num = 0;
-		int neighboursChecked = 0;
-		int num2 = from.x;
-		int num3 = from.y;
-		int num4 = from.z;
-		int x = to.x;
-		int y = to.y;
-		int z = to.z;
-		int num5 = x - from.x;
-		int num6 = y - from.y;
-		int num7 = z - from.z;
-		int num8 = Mathf.Abs(num5);
-		int num9 = Mathf.Abs(num6);
-		int num10 = Mathf.Abs(num7);
-		int num11 = num8 << 1;
-		int num12 = num9 << 1;
-		int num13 = num10 << 1;
-		int num14 = ((num5 >= 0) ? 1 : (-1));
-		int num15 = ((num6 >= 0) ? 1 : (-1));
-		int num16 = ((num7 >= 0) ? 1 : (-1));
-		int3 nStep = -math.int3(num14, num15, num16);
-		if (num8 >= num9 && num8 >= num10)
-		{
-			int num17 = num12 - num8;
-			int num18 = num13 - num8;
-			int3 val = default(int3);
-			for (int i = 0; i < num8; i++)
-			{
-				((int3)(ref val))..ctor(num2, num3, num4);
-				if (!AddToGridArea(val, in gridDef, nStep, ref neighboursChecked, useNeighbourThresholds, neighbourThreshold, cells))
-				{
-					(int3, Color) tuple = (val, Color.red);
-					cells.Add(ref tuple);
-					if (++num > blockedGridThreshold)
-					{
-						return true;
-					}
-				}
-				if (num17 > 0)
-				{
-					num3 += num15;
-					num17 -= num11;
-				}
-				if (num18 > 0)
-				{
-					num4 += num16;
-					num18 -= num11;
-				}
-				num17 += num12;
-				num18 += num13;
-				num2 += num14;
-			}
-		}
-		else if (num9 >= num8 && num9 >= num10)
-		{
-			int num17 = num11 - num9;
-			int num18 = num13 - num9;
-			int3 val2 = default(int3);
-			for (int j = 0; j < num9; j++)
-			{
-				((int3)(ref val2))..ctor(num2, num3, num4);
-				if (!AddToGridArea(val2, in gridDef, nStep, ref neighboursChecked, useNeighbourThresholds, neighbourThreshold, cells))
-				{
-					(int3, Color) tuple = (val2, Color.red);
-					cells.Add(ref tuple);
-					if (++num > blockedGridThreshold)
-					{
-						return true;
-					}
-				}
-				if (num17 > 0)
-				{
-					num2 += num14;
-					num17 -= num12;
-				}
-				if (num18 > 0)
-				{
-					num4 += num16;
-					num18 -= num12;
-				}
-				num17 += num11;
-				num18 += num13;
-				num3 += num15;
-			}
-		}
-		else
-		{
-			int num17 = num12 - num10;
-			int num18 = num11 - num10;
-			int3 val3 = default(int3);
-			for (int k = 0; k < num10; k++)
-			{
-				((int3)(ref val3))..ctor(num2, num3, num4);
-				if (!AddToGridArea(val3, in gridDef, nStep, ref neighboursChecked, useNeighbourThresholds, neighbourThreshold, cells))
-				{
-					(int3, Color) tuple = (val3, Color.red);
-					cells.Add(ref tuple);
-					if (++num > blockedGridThreshold)
-					{
-						return true;
-					}
-				}
-				if (num17 > 0)
-				{
-					num3 += num15;
-					num17 -= num13;
-				}
-				if (num18 > 0)
-				{
-					num2 += num14;
-					num18 -= num13;
-				}
-				num17 += num12;
-				num18 += num11;
-				num4 += num16;
-			}
-		}
-		return false;
-	}
-
-	private static bool NeighbourBlockedOneAxis(in GridDefinition grid, int3 cell, int xDir, int yDir, int zDir)
-	{
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0051: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02db: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02e3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02e9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02f2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02f7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02ff: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0305: Unknown result type (might be due to invalid IL or missing references)
-		//IL_030b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0310: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0318: Unknown result type (might be due to invalid IL or missing references)
-		//IL_031e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0327: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0174: Unknown result type (might be due to invalid IL or missing references)
-		//IL_017c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0184: Unknown result type (might be due to invalid IL or missing references)
-		//IL_018a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_018f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0197: Unknown result type (might be due to invalid IL or missing references)
-		//IL_019d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01b0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01b8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01be: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0076: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0081: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0087: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0094: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00aa: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0336: Unknown result type (might be due to invalid IL or missing references)
-		//IL_033e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0344: Unknown result type (might be due to invalid IL or missing references)
-		//IL_034d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0352: Unknown result type (might be due to invalid IL or missing references)
-		//IL_035a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0360: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0366: Unknown result type (might be due to invalid IL or missing references)
-		//IL_036b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0373: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0379: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0382: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01cd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01d5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01dd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01e3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01f0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01f6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01fc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0201: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0209: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0211: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0217: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00cf: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00da: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ed: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0103: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0391: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0397: Unknown result type (might be due to invalid IL or missing references)
-		//IL_039f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03a8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03ad: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03b3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03bb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03c1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03c6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03cc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03d4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03dd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0226: Unknown result type (might be due to invalid IL or missing references)
-		//IL_022c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0234: Unknown result type (might be due to invalid IL or missing references)
-		//IL_023c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0241: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0247: Unknown result type (might be due to invalid IL or missing references)
-		//IL_024d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0255: Unknown result type (might be due to invalid IL or missing references)
-		//IL_025a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0260: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0268: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0270: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0112: Unknown result type (might be due to invalid IL or missing references)
-		//IL_011a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0122: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0128: Unknown result type (might be due to invalid IL or missing references)
-		//IL_012d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0133: Unknown result type (might be due to invalid IL or missing references)
-		//IL_013b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0141: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0146: Unknown result type (might be due to invalid IL or missing references)
-		//IL_014e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0156: Unknown result type (might be due to invalid IL or missing references)
-		//IL_015c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03ec: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03f2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03fa: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0403: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0408: Unknown result type (might be due to invalid IL or missing references)
-		//IL_040e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0416: Unknown result type (might be due to invalid IL or missing references)
-		//IL_041c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0421: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0427: Unknown result type (might be due to invalid IL or missing references)
-		//IL_042f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0438: Unknown result type (might be due to invalid IL or missing references)
-		//IL_027f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0285: Unknown result type (might be due to invalid IL or missing references)
-		//IL_028d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0295: Unknown result type (might be due to invalid IL or missing references)
-		//IL_029a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02a0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02a6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02ae: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02b3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02b9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02c1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02c9: Unknown result type (might be due to invalid IL or missing references)
-		if (xDir != 0)
-		{
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y, cell.z + 1), new int3(cell.x, cell.y, cell.z + 1), new int3(cell.x + xDir, cell.y, cell.z + 1)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y, cell.z - 1), new int3(cell.x, cell.y, cell.z - 1), new int3(cell.x + xDir, cell.y, cell.z - 1)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y + 1, cell.z), new int3(cell.x, cell.y + 1, cell.z), new int3(cell.x + xDir, cell.y + 1, cell.z)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y - 1, cell.z), new int3(cell.x, cell.y - 1, cell.z), new int3(cell.x + xDir, cell.y - 1, cell.z)))
-			{
-				return false;
-			}
-		}
-		else if (yDir != 0)
-		{
-			if (!AreBlocked(in grid, new int3(cell.x - 1, cell.y - yDir, cell.z), new int3(cell.x - 1, cell.y, cell.z), new int3(cell.x - 1, cell.y + yDir, cell.z)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x + 1, cell.y - yDir, cell.z), new int3(cell.x + 1, cell.y, cell.z), new int3(cell.x + 1, cell.y + yDir, cell.z)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x, cell.y - yDir, cell.z - 1), new int3(cell.x, cell.y, cell.z - 1), new int3(cell.x, cell.y + yDir, cell.z - 1)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x, cell.y - yDir, cell.z + 1), new int3(cell.x, cell.y, cell.z + 1), new int3(cell.x, cell.y + yDir, cell.z + 1)))
-			{
-				return false;
-			}
-		}
-		else
-		{
-			if (!AreBlocked(in grid, new int3(cell.x - 1, cell.y, cell.z - zDir), new int3(cell.x - 1, cell.y, cell.z), new int3(cell.x - 1, cell.y, cell.z + zDir)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x + 1, cell.y, cell.z - zDir), new int3(cell.x + 1, cell.y, cell.z), new int3(cell.x + 1, cell.y, cell.z + zDir)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x, cell.y - 1, cell.z - zDir), new int3(cell.x, cell.y - 1, cell.z), new int3(cell.x, cell.y - 1, cell.z + zDir)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x, cell.y + 1, cell.z - zDir), new int3(cell.x, cell.y + 1, cell.z), new int3(cell.x, cell.y + 1, cell.z + zDir)))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private static bool NeighbourBlockedTwoAxis(in GridDefinition grid, int3 cell, int xDir, int yDir, int zDir)
-	{
-		//IL_02f8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02fe: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0304: Unknown result type (might be due to invalid IL or missing references)
-		//IL_030d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0312: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0318: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0320: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0329: Unknown result type (might be due to invalid IL or missing references)
-		//IL_032e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0334: Unknown result type (might be due to invalid IL or missing references)
-		//IL_033c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0342: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0058: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0351: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0359: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0361: Unknown result type (might be due to invalid IL or missing references)
-		//IL_036a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_036f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0377: Unknown result type (might be due to invalid IL or missing references)
-		//IL_037d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0383: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0388: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0390: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0398: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03a1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_018d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0195: Unknown result type (might be due to invalid IL or missing references)
-		//IL_019b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ae: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01b6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01bc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01c1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01c7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01cf: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01d5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0067: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0077: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0080: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0085: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0099: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ae: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03b0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03b6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03be: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03c4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03c9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03cf: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03d7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03e0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03e5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03eb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03f1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03fa: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01e4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ec: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01f4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01fc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0201: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0207: Unknown result type (might be due to invalid IL or missing references)
-		//IL_020d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0215: Unknown result type (might be due to invalid IL or missing references)
-		//IL_021a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0222: Unknown result type (might be due to invalid IL or missing references)
-		//IL_022a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0232: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00cc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00db: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ee: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0104: Unknown result type (might be due to invalid IL or missing references)
-		//IL_010a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0110: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0409: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0411: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0419: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0422: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0427: Unknown result type (might be due to invalid IL or missing references)
-		//IL_042f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0435: Unknown result type (might be due to invalid IL or missing references)
-		//IL_043b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0440: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0448: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0450: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0459: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0241: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0247: Unknown result type (might be due to invalid IL or missing references)
-		//IL_024f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0255: Unknown result type (might be due to invalid IL or missing references)
-		//IL_025a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0262: Unknown result type (might be due to invalid IL or missing references)
-		//IL_026a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0270: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0275: Unknown result type (might be due to invalid IL or missing references)
-		//IL_027d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0283: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0289: Unknown result type (might be due to invalid IL or missing references)
-		//IL_011f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0127: Unknown result type (might be due to invalid IL or missing references)
-		//IL_012f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0138: Unknown result type (might be due to invalid IL or missing references)
-		//IL_013d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0143: Unknown result type (might be due to invalid IL or missing references)
-		//IL_014b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0151: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0156: Unknown result type (might be due to invalid IL or missing references)
-		//IL_015e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0166: Unknown result type (might be due to invalid IL or missing references)
-		//IL_016f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0298: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02a0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02a8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02b0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02b5: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02bb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02c1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02c9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02ce: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02d6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02de: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02e6: Unknown result type (might be due to invalid IL or missing references)
-		if (xDir != 0 && zDir != 0)
-		{
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y, cell.z), new int3(cell.x - xDir, cell.y, cell.z + zDir), new int3(cell.x, cell.y, cell.z + zDir)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y + 1, cell.z - zDir), new int3(cell.x, cell.y + 1, cell.z), new int3(cell.x + xDir, cell.y + 1, cell.z + zDir)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x, cell.y, cell.z - zDir), new int3(cell.x + xDir, cell.y, cell.z - zDir), new int3(cell.x + xDir, cell.y, cell.z)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y - 1, cell.z - zDir), new int3(cell.x, cell.y - 1, cell.z), new int3(cell.x + xDir, cell.y - 1, cell.z + zDir)))
-			{
-				return false;
-			}
-		}
-		else if (xDir != 0 && yDir != 0)
-		{
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y, cell.z), new int3(cell.x - xDir, cell.y + yDir, cell.z), new int3(cell.x, cell.y + yDir, cell.z)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y - yDir, cell.z + 1), new int3(cell.x, cell.y, cell.z + 1), new int3(cell.x + xDir, cell.y + yDir, cell.z + 1)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x, cell.y - yDir, cell.z), new int3(cell.x + xDir, cell.y - yDir, cell.z), new int3(cell.x + xDir, cell.y, cell.z)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y - yDir, cell.z - 1), new int3(cell.x, cell.y, cell.z - 1), new int3(cell.x + xDir, cell.y + yDir, cell.z - 1)))
-			{
-				return false;
-			}
-		}
-		else
-		{
-			if (!AreBlocked(in grid, new int3(cell.x, cell.y, cell.z - zDir), new int3(cell.x, cell.y + yDir, cell.z - zDir), new int3(cell.x, cell.y + yDir, cell.z)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x + 1, cell.y - yDir, cell.z - zDir), new int3(cell.x + 1, cell.y, cell.z), new int3(cell.x + 1, cell.y + yDir, cell.z - zDir)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x, cell.y - yDir, cell.z), new int3(cell.x, cell.y - yDir, cell.z + zDir), new int3(cell.x, cell.y, cell.z + zDir)))
-			{
-				return false;
-			}
-			if (!AreBlocked(in grid, new int3(cell.x - 1, cell.y - yDir, cell.z - zDir), new int3(cell.x - 1, cell.y, cell.z), new int3(cell.x - 1, cell.y + yDir, cell.z - zDir)))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private static bool NeighbourBlockedThreeAxis(in GridDefinition grid, int3 cell, int xDir, int yDir, int zDir)
-	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0074: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0082: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0090: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00a4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00bb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ca: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00cf: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00df: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00e8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ed: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00f3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0101: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0110: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0116: Unknown result type (might be due to invalid IL or missing references)
-		//IL_011e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0124: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0129: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0131: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0139: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0142: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0147: Unknown result type (might be due to invalid IL or missing references)
-		//IL_014f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0155: Unknown result type (might be due to invalid IL or missing references)
-		//IL_015e: Unknown result type (might be due to invalid IL or missing references)
-		if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y, cell.z), new int3(cell.x - xDir, cell.y, cell.z + zDir), new int3(cell.x, cell.y, cell.z + zDir)))
-		{
-			return false;
-		}
-		if (!AreBlocked(in grid, new int3(cell.x, cell.y, cell.z - zDir), new int3(cell.x + xDir, cell.y, cell.z - zDir), new int3(cell.x + xDir, cell.y, cell.z)))
-		{
-			return false;
-		}
-		if (!AreBlocked(in grid, new int3(cell.x - xDir, cell.y, cell.z - zDir), new int3(cell.x - xDir, cell.y + yDir, cell.z - zDir), new int3(cell.x, cell.y + yDir, cell.z)))
-		{
-			return false;
-		}
-		if (!AreBlocked(in grid, new int3(cell.x, cell.y - yDir, cell.z), new int3(cell.x + xDir, cell.y - yDir, cell.z + zDir), new int3(cell.x + xDir, cell.y, cell.z + zDir)))
-		{
-			return false;
-		}
-		return true;
-	}
-
-	private static bool AreBlocked(in GridDefinition grid, int3 p1, int3 p2, int3 p3)
-	{
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0051: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0062: Unknown result type (might be due to invalid IL or missing references)
-		if (grid.IsValidSubGrid(p1) && grid.IsBlocked(p1))
-		{
-			return true;
-		}
-		if (grid.IsValidSubGrid(p2) && grid.IsBlocked(p2))
-		{
-			return true;
-		}
-		if (grid.IsValidSubGrid(p3) && grid.IsBlocked(p3))
-		{
-			return true;
-		}
-		return false;
-	}
-
-	private static bool AddNeighbours(int3 cell, in GridDefinition grid, int3 nStep)
-	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0046: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0086: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008d: Unknown result type (might be due to invalid IL or missing references)
-		return (((nStep.x != 0) ? 1 : 0) + ((nStep.y != 0) ? 1 : 0) + ((nStep.z != 0) ? 1 : 0)) switch
-		{
-			1 => !NeighbourBlockedOneAxis(in grid, cell, -nStep.x, -nStep.y, -nStep.z), 
-			2 => !NeighbourBlockedTwoAxis(in grid, cell, -nStep.x, -nStep.y, -nStep.z), 
-			3 => !NeighbourBlockedThreeAxis(in grid, cell, -nStep.x, -nStep.y, -nStep.z), 
-			_ => true, 
-		};
-	}
-
-	private static bool AddToGridArea(int3 cell, in GridDefinition grid, int3 nStep, ref int neighboursChecked, bool useNeighbourThresholds, int neighbourThreshold)
-	{
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
-		if (!grid.IsBlocked(cell))
-		{
-			return true;
-		}
-		if (!useNeighbourThresholds || ++neighboursChecked <= neighbourThreshold)
-		{
-			return AddNeighbours(cell, in grid, nStep);
-		}
-		return false;
-	}
-
-	private static bool AddToGridArea(int3 cell, in GridDefinition grid, int3 nStep, ref int neighboursChecked, bool useNeighbourThresholds, int neighbourThreshold, NativeList<(int3, Color)> cells)
-	{
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0039: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0045: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0046: Unknown result type (might be due to invalid IL or missing references)
-		if (!grid.IsBlocked(cell))
-		{
-			(int3, Color) tuple = (cell, Color.green);
-			cells.Add(ref tuple);
-			return true;
-		}
-		if ((!useNeighbourThresholds || ++neighboursChecked <= neighbourThreshold) && AddNeighbours(cell, in grid, nStep))
-		{
-			(int3, Color) tuple = (cell, Color.yellow);
-			cells.Add(ref tuple);
-			return true;
-		}
-		return false;
-	}
-}
-
-
-using ServerOcclusionJobs;
-using Unity.Burst;
-using Unity.Collections;
-using Unity.Jobs;
-using Unity.Mathematics;
-
-[BurstCompile(/*Could not decode attribute arguments.*/)]
-public struct CalculatePathBetweenGridsJob : IJob
-{
-	public ServerOcclusion.SubGrid From;
-
-	public ServerOcclusion.SubGrid To;
-
-	public NativeReference<bool> PathBlocked;
-
-	public GridDefinition Grid;
-
-	public int BlockedGridThreshold;
-
-	public int NeighbourThreshold;
-
-	public bool UseNeighbourThresholds;
-
-	public void Execute()
-	{
-		//IL_0056: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
-		int3 from = default(int3);
-		((int3)(ref from))..ctor(From.x, From.y, From.z);
-		int3 to = default(int3);
-		((int3)(ref to))..ctor(To.x, To.y, To.z);
-		PathBlocked.Value = Algorithm.Trace(from, to, in Grid, BlockedGridThreshold, NeighbourThreshold, UseNeighbourThresholds);
 	}
 }
 

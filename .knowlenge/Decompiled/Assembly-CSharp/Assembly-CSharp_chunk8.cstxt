@@ -19725,6 +19725,713 @@ public enum ControlState
 
 
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using ConVar;
+using Facepunch;
+using Facepunch.MarchingCubes;
+using Facepunch.Rust;
+using Network;
+using ProtoBuf;
+using Unity.Mathematics;
+using UnityEngine;
+using UnityEngine.Assertions;
+
+public class SculptableRockCarving : BaseEntity, IUGCBrowserEntity, IServerFileReceiver, IMarchingCubesTarget, ISculptable, IDisposable
+{
+	private const int MaxUploadBytes = 655360;
+
+	[Header("Sculptable Rock Carving")]
+	[SerializeField]
+	private SculptSdfAsset sdfAsset;
+
+	public SDFSet SDFSet;
+
+	[SerializeField]
+	private GameObject sculptPreviewBlock;
+
+	[SerializeField]
+	private bool useSculptPreviewBlockRotation;
+
+	[SerializeField]
+	private GameObjectRef sculptDialogueRef;
+
+	[Tooltip("For a material that shades by the surface's curvature: the marched meshes carry it in UV3")]
+	[SerializeField]
+	private bool writeCurvature;
+
+	private static readonly GameObjectRef NoBasePlate = new GameObjectRef();
+
+	private Mesh generationMesh;
+
+	private Mesh[] generationLodMeshes;
+
+	private uint __sync_crc;
+
+	private bool __sync_everCarved;
+
+	public override bool ShouldTransferAssociatedFiles => true;
+
+	public uint[] GetContentCRCs
+	{
+		get
+		{
+			if (crc == 0)
+			{
+				return Array.Empty<uint>();
+			}
+			return new uint[1] { crc };
+		}
+	}
+
+	public UGCType ContentType => UGCType.Sculpt;
+
+	public List<ulong> EditingHistory => new List<ulong> { base.OwnerID };
+
+	public BaseNetworkable UgcEntity => this;
+
+	public string ContentString => string.Empty;
+
+	[Sync(Autosave = true, RequireChange = false, InvalidateCache = true, Pack = false)]
+	private uint crc
+	{
+		[CompilerGenerated]
+		get
+		{
+			return __sync_crc;
+		}
+		[CompilerGenerated]
+		set
+		{
+			__sync_crc = value;
+			byte nameID = __GetWeaverID("crc");
+			SV_SyncVarSend(nameID);
+		}
+	}
+
+	[Sync(Autosave = true)]
+	private bool everCarved
+	{
+		[CompilerGenerated]
+		get
+		{
+			return __sync_everCarved;
+		}
+		[CompilerGenerated]
+		set
+		{
+			if (!IsSyncVarEqual(__sync_everCarved, value))
+			{
+				__sync_everCarved = value;
+				byte nameID = __GetWeaverID("everCarved");
+				QueueSyncVar(nameID);
+			}
+		}
+	}
+
+	public Vector3Int GridResolution => sdfAsset.Resolution;
+
+	public float3 GridOffset => float3.op_Implicit(sdfAsset.GridOffset);
+
+	public float GridScale => sdfAsset.GridScale;
+
+	public Bounds GridBounds => new Bounds(-float3.op_Implicit(GridOffset) * GridScale, Vector3Int.op_Implicit(GridResolution) * GridScale);
+
+	public SculptSdfAsset SdfAsset => sdfAsset;
+
+	public bool HasSculptData
+	{
+		get
+		{
+			if ((Object)(object)sdfAsset != (Object)null)
+			{
+				return sdfAsset.IsBaked;
+			}
+			return false;
+		}
+	}
+
+	Mesh IMarchingCubesTarget.TargetMesh => generationMesh;
+
+	Mesh IMarchingCubesTarget.TargetMeshForCollision => null;
+
+	MeshCollider IMarchingCubesTarget.TargetMeshCollider => null;
+
+	bool IMarchingCubesTarget.WantsConvexCollider => false;
+
+	bool IMarchingCubesTarget.WantsCurvature => writeCurvature;
+
+	SDFSet IMarchingCubesTarget.SDFSet => SDFSet;
+
+	Vector3 IMarchingCubesTarget.VertexOffset => float3.op_Implicit(GridOffset);
+
+	float IMarchingCubesTarget.VertexScale => GridScale;
+
+	int IMarchingCubesTarget.LodMeshCount
+	{
+		get
+		{
+			Mesh[] array = generationLodMeshes;
+			if (array == null)
+			{
+				return 0;
+			}
+			return array.Length;
+		}
+	}
+
+	SDFSet ISculptable.SDFSet => SDFSet;
+
+	GameObjectRef ISculptable.BasePlate => NoBasePlate;
+
+	BaseNetworkable ISculptable.SculptEntity => this;
+
+	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
+	{
+		TimeWarning val = TimeWarning.New("SculptableRockCarving.OnRpcMessage", 0);
+		try
+		{
+			if (rpc == 4172597023u && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - SV_ApplyDefaultSculpt"));
+				}
+				TimeWarning val2 = TimeWarning.New("SV_ApplyDefaultSculpt", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.CallsPerSecond.Test(4172597023u, "SV_ApplyDefaultSculpt", this, player, 3uL))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage msg2 = rPCMessage;
+							SV_ApplyDefaultSculpt(msg2);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex)
+					{
+						Debug.LogException(ex);
+						player.Kick("RPC Error in SV_ApplyDefaultSculpt");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
+			if (rpc == 2116199780 && (Object)(object)player != (Object)null)
+			{
+				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
+				if (Global.developer > 2)
+				{
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - SV_SendSculptUpdate"));
+				}
+				TimeWarning val2 = TimeWarning.New("SV_SendSculptUpdate", 0);
+				try
+				{
+					TimeWarning val3 = TimeWarning.New("Conditions", 0);
+					try
+					{
+						if (!RPC_Server.CallsPerSecond.Test(2116199780u, "SV_SendSculptUpdate", this, player, 1uL))
+						{
+							return true;
+						}
+					}
+					finally
+					{
+						((IDisposable)val3)?.Dispose();
+					}
+					try
+					{
+						val3 = TimeWarning.New("Call", 0);
+						try
+						{
+							RPCMessage rPCMessage = default(RPCMessage);
+							rPCMessage.connection = msg.connection;
+							rPCMessage.player = player;
+							rPCMessage.read = msg.read;
+							RPCMessage msg3 = rPCMessage;
+							SV_SendSculptUpdate(msg3);
+						}
+						finally
+						{
+							((IDisposable)val3)?.Dispose();
+						}
+					}
+					catch (Exception ex2)
+					{
+						Debug.LogException(ex2);
+						player.Kick("RPC Error in SV_SendSculptUpdate");
+					}
+				}
+				finally
+				{
+					((IDisposable)val2)?.Dispose();
+				}
+				return true;
+			}
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+		return base.OnRpcMessage(player, rpc, msg);
+	}
+
+	[RPC_Server]
+	[RPC_Server.CallsPerSecond(1uL)]
+	private void SV_SendSculptUpdate(RPCMessage msg)
+	{
+		byte[] array = default(byte[]);
+		int num = default(int);
+		if (((Stream)(object)msg.read).Length <= 655360 && msg.read.TemporaryBytesWithSize(ref array, ref num, int.MaxValue) && ServerApplySculpt(msg.player, new ArraySegment<byte>(array, 0, num)))
+		{
+			Analytics.Azure.OnUGCCreated(msg.player, this, "sculpture", num);
+		}
+	}
+
+	[RPC_Server]
+	[RPC_Server.CallsPerSecond(3uL)]
+	private void SV_ApplyDefaultSculpt(RPCMessage msg)
+	{
+		byte[] array = default(byte[]);
+		int count = default(int);
+		if (((Stream)(object)msg.read).Length <= 655360 && msg.read.TemporaryBytesWithSize(ref array, ref count, int.MaxValue))
+		{
+			ServerApplyDefaultSculpt(msg.player, new ArraySegment<byte>(array, 0, count));
+		}
+	}
+
+	internal bool ServerApplyDefaultSculpt(BasePlayer player, ArraySegment<byte> encoded)
+	{
+		if ((Object)(object)player == (Object)null || everCarved || base.OwnerID != player.userID)
+		{
+			return false;
+		}
+		return ServerApplySculpt(player, encoded);
+	}
+
+	internal bool ServerApplySculpt(BasePlayer player, ArraySegment<byte> encoded)
+	{
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
+		if (!CanUpdateSculpture(player))
+		{
+			return false;
+		}
+		Item item = (GetParentEntity() as BasePlayer)?.inventory.FindBySubEntityID(net.ID);
+		if (item == null || item.isBroken)
+		{
+			return false;
+		}
+		crc = FileStorage.server.Store(net.ID, 0uL, FileStorage.Type.sculpt, encoded.ToArray());
+		everCarved = true;
+		base.OwnerID = player.userID;
+		return true;
+	}
+
+	internal byte[] ServerGetSculpt()
+	{
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		return FileStorage.server.Get(net.ID, 0uL, crc);
+	}
+
+	internal bool FitsSculpt(byte[] encoded)
+	{
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0032: Unknown result type (might be due to invalid IL or missing references)
+		try
+		{
+			Sculpt val = SculptFormat.LoadDisposableSculptFromStorage(encoded);
+			try
+			{
+				if (val?.data.Array == null)
+				{
+					return false;
+				}
+				return !HasSculptData || (val.bounds == Vector3Int.op_Implicit(GridResolution) && val.data.Count == sdfAsset.CellCount);
+			}
+			finally
+			{
+				((IDisposable)val)?.Dispose();
+			}
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
+
+	internal override void DoServerDestroy()
+	{
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		base.DoServerDestroy();
+		FileStorage.server.RemoveAll(net.ID);
+	}
+
+	public void ClearContent()
+	{
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		FileStorage.server.RemoveAll(net.ID);
+		crc = 0u;
+	}
+
+	Mesh IMarchingCubesTarget.GetLodMesh(int level)
+	{
+		return MeshForLod(level);
+	}
+
+	void IMarchingCubesTarget.OnRenderMeshesUpdated()
+	{
+	}
+
+	public void ResetToDefault(SDFSet set)
+	{
+		set.ClearAllMods();
+		set.Chunks[0].CopyFromByteArray(new ArraySegment<byte>(sdfAsset.DefaultField));
+	}
+
+	public bool CanUpdateSculpture(BasePlayer player, bool ignoreLock = false)
+	{
+		if ((Object)(object)player == (Object)null)
+		{
+			return false;
+		}
+		if (player.IsAdmin || player.IsDeveloper)
+		{
+			return true;
+		}
+		return (Object)(object)GetParentEntity() == (Object)(object)player;
+	}
+
+	public override void InitShared()
+	{
+		base.InitShared();
+		if (base.isClient && !HasSculptData)
+		{
+			Debug.LogError((object)("[SCULPT] " + base.ShortPrefabName + " has no baked SculptSdfAsset"), (Object)(object)this);
+		}
+	}
+
+	private void InitGrid()
+	{
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006d: Unknown result type (might be due to invalid IL or missing references)
+		SDFSet.Init();
+		SDFSet sDFSet = SDFSet;
+		int3 zero = int3.zero;
+		Vector3Int gridResolution = GridResolution;
+		int x = ((Vector3Int)(ref gridResolution)).x;
+		gridResolution = GridResolution;
+		int y = ((Vector3Int)(ref gridResolution)).y;
+		gridResolution = GridResolution;
+		sDFSet.AddChunk(zero, new int3(x, y, ((Vector3Int)(ref gridResolution)).z));
+		SDFSet.SetCarveLimits(sdfAsset.ProtectionField, sdfAsset.DefaultField, sdfAsset.FloodFillSeed);
+	}
+
+	private Mesh MeshForLod(int lod)
+	{
+		if (lod == 0)
+		{
+			return generationMesh;
+		}
+		if (generationLodMeshes == null || lod > generationLodMeshes.Length)
+		{
+			return null;
+		}
+		return generationLodMeshes[lod - 1];
+	}
+
+	public override void Load(LoadInfo info)
+	{
+		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+		base.Load(info);
+		if (base.isServer)
+		{
+			uint num = FileStorage.server.GetCrc(net.ID, 0uL);
+			if (num != 0)
+			{
+				crc = num;
+			}
+		}
+	}
+
+	private bool PopulateFromEncodedData(byte[] encoded)
+	{
+		try
+		{
+			Sculpt val = SculptFormat.LoadDisposableSculptFromStorage(encoded);
+			try
+			{
+				if (val?.data.Array == null || val.data.Count != sdfAsset.CellCount)
+				{
+					return false;
+				}
+				SDFSet.Chunks[0].CopyFromByteArray(val.data);
+				return true;
+			}
+			finally
+			{
+				((IDisposable)val)?.Dispose();
+			}
+		}
+		catch (Exception ex)
+		{
+			Debug.LogWarning((object)$"[SCULPT] couldn't decode the carve of {this}: {ex.Message}");
+			return false;
+		}
+	}
+
+	private void EnqueueMarchingCubesUpdate()
+	{
+		MarchingCubesManager.Instance.Enqueue(this);
+	}
+
+	public override void DestroyShared()
+	{
+		base.DestroyShared();
+		Dispose();
+	}
+
+	private void ReleaseGrid()
+	{
+		SDFSet.Dispose();
+		DestroyChunks(SDFSet.Chunks);
+		DestroyChunks(SDFSet.CensorChunks);
+	}
+
+	private static void DestroyChunks(List<SDFChunk> chunks)
+	{
+		if (chunks == null)
+		{
+			return;
+		}
+		foreach (SDFChunk chunk in chunks)
+		{
+			if (Object.op_Implicit((Object)(object)chunk))
+			{
+				Object.Destroy((Object)(object)((Component)chunk).gameObject);
+			}
+		}
+		chunks.Clear();
+	}
+
+	public void Dispose()
+	{
+		if ((Object)(object)SDFSet != (Object)null)
+		{
+			ReleaseGrid();
+		}
+		if (Object.op_Implicit((Object)(object)generationMesh))
+		{
+			Object.Destroy((Object)(object)generationMesh);
+		}
+		generationMesh = null;
+		if (generationLodMeshes == null)
+		{
+			return;
+		}
+		for (int i = 0; i < generationLodMeshes.Length; i++)
+		{
+			if (Object.op_Implicit((Object)(object)generationLodMeshes[i]))
+			{
+				Object.Destroy((Object)(object)generationLodMeshes[i]);
+			}
+		}
+		generationLodMeshes = null;
+	}
+
+	protected override bool WriteSyncVar(byte id, NetWrite writer)
+	{
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
+		NetworkableId iD;
+		switch (id)
+		{
+		case 0:
+			if (Global.developer > 2)
+			{
+				iD = net.ID;
+				Debug.Log((object)("SyncVar Writing: crc for " + ((object)(NetworkableId)(ref iD)/*cast due to .constrained prefix*/).ToString()));
+			}
+			SyncVarNetWrite(writer, __sync_crc);
+			return true;
+		case 1:
+			if (Global.developer > 2)
+			{
+				iD = net.ID;
+				Debug.Log((object)("SyncVar Writing: everCarved for " + ((object)(NetworkableId)(ref iD)/*cast due to .constrained prefix*/).ToString()));
+			}
+			SyncVarNetWrite(writer, __sync_everCarved);
+			return true;
+		default:
+			return base.WriteSyncVar(id, writer);
+		}
+	}
+
+	protected override bool OnSyncVar(byte id, NetRead reader, bool fromAutoSave = false)
+	{
+		switch (id)
+		{
+		case 0:
+			try
+			{
+				_ = __sync_crc;
+				uint _sync_crc = reader.UInt32();
+				__sync_crc = _sync_crc;
+			}
+			catch (Exception ex2)
+			{
+				Debug.LogException(ex2);
+			}
+			return true;
+		case 1:
+			try
+			{
+				_ = __sync_everCarved;
+				bool _sync_everCarved = reader.Bool();
+				__sync_everCarved = _sync_everCarved;
+			}
+			catch (Exception ex)
+			{
+				Debug.LogException(ex);
+			}
+			return true;
+		default:
+			return base.OnSyncVar(id, reader, fromAutoSave);
+		}
+	}
+
+	private byte __GetWeaverID(string propertyName)
+	{
+		if (!(propertyName == "crc"))
+		{
+			if (propertyName == "everCarved")
+			{
+				return 1;
+			}
+			return byte.MaxValue;
+		}
+		return 0;
+	}
+
+	protected override void WriteAutoSaveSyncVars(NetWrite writer)
+	{
+		base.WriteAutoSaveSyncVars(writer);
+		WriteSyncVar(0, writer);
+		WriteSyncVar(1, writer);
+	}
+
+	protected override void ReadAutoSaveSyncVars(NetRead reader)
+	{
+		base.ReadAutoSaveSyncVars(reader);
+		OnSyncVar(0, reader, fromAutoSave: true);
+		OnSyncVar(1, reader, fromAutoSave: true);
+	}
+
+	protected override bool AutoSaveSyncVars(SaveInfo save)
+	{
+		NetWrite val = ((BaseNetwork)Net.sv).StartWrite();
+		WriteAutoSaveSyncVars(val);
+		ValueTuple<byte[], int> buffer = val.GetBuffer();
+		byte[] item = buffer.Item1;
+		int item2 = buffer.Item2;
+		byte[] array = _autosaveBuffer;
+		if (array == null || array.Length < item2)
+		{
+			byte[] array2 = BaseEntity._autosaveBufferPool.Rent(item2);
+			while (array == null || array.Length < item2)
+			{
+				byte[] array3 = Interlocked.CompareExchange(ref _autosaveBuffer, array2, array);
+				if (array3 == array)
+				{
+					if (array3 != null)
+					{
+						BaseEntity._autosaveBufferPool.Return(array3);
+					}
+					array = array2;
+					break;
+				}
+				array = array3;
+			}
+			if (array != array2)
+			{
+				BaseEntity._autosaveBufferPool.Return(array2);
+			}
+		}
+		Buffer.BlockCopy(item, 0, array, 0, item2);
+		save.msg.baseEntity.syncVars = array;
+		Pool.Free<NetWrite>(ref val);
+		return true;
+	}
+
+	protected override bool AutoLoadSyncVars(LoadInfo load)
+	{
+		if (load.msg.baseEntity != null && load.msg.baseEntity.syncVars != null)
+		{
+			NetRead val = Pool.Get<NetRead>();
+			val.Init(load.msg.baseEntity.syncVars.AsSpan());
+			ReadAutoSaveSyncVars(val);
+			Pool.Free<NetRead>(ref val);
+		}
+		return true;
+	}
+
+	protected override void ResetSyncVars()
+	{
+		base.ResetSyncVars();
+		__sync_crc = 0u;
+		__sync_everCarved = false;
+	}
+
+	protected override bool ShouldInvalidateCache(byte id)
+	{
+		return id switch
+		{
+			0 => true, 
+			1 => true, 
+			_ => base.ShouldInvalidateCache(id), 
+		};
+	}
+}
+
+
+using System;
 using ConVar;
 using Facepunch;
 using Network;
@@ -28800,7 +29507,6 @@ using Network;
 using Oxide.Core;
 using UnityEngine;
 using UnityEngine.Assertions;
-using UnityEngine.Serialization;
 
 public class SprayCan : HeldEntity
 {
@@ -28847,17 +29553,13 @@ public class SprayCan : HeldEntity
 
 	public static readonly Phrase FreeSprayDescPhrase = new Phrase("freespray_radial_desc", "Spray shapes freely with various colors");
 
-	public static readonly Phrase BuildingSkinColourPhrase = new Phrase("buildingskin_colour", "Set colour");
-
-	public static readonly Phrase BuildingSkinColourDescPhrase = new Phrase("buildingskin_colour_desc", "Set the block to the highlighted colour");
-
 	public static readonly Phrase EntityChangeSkinPhrase = new Phrase("entity_changeskin", "Change skin");
 
 	public static readonly Phrase EntityChangeSkinDescPhrase = new Phrase("entity_changeskin_desc", "Open skin selection");
 
-	public static readonly Phrase EntityChangeColourPhrase = new Phrase("entity_changecolour", "Change colour");
+	public static readonly Phrase EntityChangeColorPhrase = new Phrase("entity_changecolour", "Change colour");
 
-	public static readonly Phrase EntityChangeColourDescPhrase = new Phrase("entity_changecolour_desc", "Open colour selection");
+	public static readonly Phrase EntityChangeColorDescPhrase = new Phrase("entity_changecolour_desc", "Open colour selection");
 
 	public static readonly Phrase DoorMustBeClosed = new Phrase("error_doormustbeclosed", "Door must be closed");
 
@@ -28912,9 +29614,6 @@ public class SprayCan : HeldEntity
 	public MinMaxGradient DecalSprayGradient;
 
 	public SoundDefinition SprayLoopDef;
-
-	[FormerlySerializedAs("ShippingCOntainerColourLookup")]
-	public ConstructionSkin_ColourLookup ShippingContainerColourLookup;
 
 	public const string ENEMY_BASE_STAT = "sprayed_enemy_base";
 
@@ -29177,24 +29876,24 @@ public class SprayCan : HeldEntity
 				}
 				return true;
 			}
-			if (rpc == 3288478393u && (Object)(object)player != (Object)null)
+			if (rpc == 1189216819 && (Object)(object)player != (Object)null)
 			{
 				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
 				if (Global.developer > 2)
 				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - Server_SetEntityColour"));
+					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - Server_SetEntityColor"));
 				}
-				TimeWarning val2 = TimeWarning.New("Server_SetEntityColour", 0);
+				TimeWarning val2 = TimeWarning.New("Server_SetEntityColor", 0);
 				try
 				{
 					TimeWarning val3 = TimeWarning.New("Conditions", 0);
 					try
 					{
-						if (!RPC_Server.CallsPerSecond.Test(3288478393u, "Server_SetEntityColour", this, player, 3uL))
+						if (!RPC_Server.CallsPerSecond.Test(1189216819u, "Server_SetEntityColor", this, player, 3uL))
 						{
 							return true;
 						}
-						if (!RPC_Server.IsActiveItem.Test(3288478393u, "Server_SetEntityColour", this, player))
+						if (!RPC_Server.IsActiveItem.Test(1189216819u, "Server_SetEntityColor", this, player))
 						{
 							return true;
 						}
@@ -29213,7 +29912,7 @@ public class SprayCan : HeldEntity
 							rPCMessage.player = player;
 							rPCMessage.read = msg.read;
 							RPCMessage msg6 = rPCMessage;
-							Server_SetEntityColour(msg6);
+							Server_SetEntityColor(msg6);
 						}
 						finally
 						{
@@ -29223,7 +29922,7 @@ public class SprayCan : HeldEntity
 					catch (Exception ex5)
 					{
 						Debug.LogException(ex5);
-						player.Kick("RPC Error in Server_SetEntityColour");
+						player.Kick("RPC Error in Server_SetEntityColor");
 					}
 				}
 				finally
@@ -29324,7 +30023,7 @@ public class SprayCan : HeldEntity
 		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
 		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
 		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0154: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0161: Unknown result type (might be due to invalid IL or missing references)
 		NetworkableId uid = msg.read.EntityID();
 		int num = msg.read.Int32();
 		BaseNetworkable baseNetworkable = BaseNetworkable.serverEntities.Find(uid);
@@ -29334,8 +30033,7 @@ public class SprayCan : HeldEntity
 		{
 			return;
 		}
-		LastReskinError = Phrase.op_Implicit(string.Empty);
-		LastReskinErrorEntity = null;
+		ClearLastReskinError();
 		if (!ValidateReskin(player, baseEntity, num))
 		{
 			ShowLastReskinError(player);
@@ -29368,6 +30066,10 @@ public class SprayCan : HeldEntity
 					return;
 				}
 				baseEntity = DoRedirectSwap(baseEntity, resourcePath, num2);
+				if (baseEntity.TryGetSprayCanColorable(out var colorable) && colorable is SprayCanColorChangeEntityComponent sprayCanColorChangeEntityComponent)
+				{
+					sprayCanColorChangeEntityComponent.ApplyPlayerPreference(player);
+				}
 			}
 			if (baseEntity is IReskinCallback reskinCallback)
 			{
@@ -29412,16 +30114,30 @@ public class SprayCan : HeldEntity
 
 	private bool ValidateReskin(BasePlayer player, BaseEntity targetEnt, int targetSkin)
 	{
-		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006a: Unknown result type (might be due to invalid IL or missing references)
 		if (IsBusy())
 		{
 			return false;
 		}
+		if (!ValidatePlayerCanSpray(player, targetEnt))
+		{
+			return false;
+		}
+		if (targetSkin != 0 && !player.blueprints.CheckSkinOwnership(targetSkin, player))
+		{
+			LastReskinError = ConstructionErrors.SkinNotOwned;
+			return false;
+		}
+		return targetEnt.CanBeReskinned(player);
+	}
+
+	private static bool ValidatePlayerCanSpray(BasePlayer player, BaseEntity targetEnt)
+	{
+		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
 		if ((Object)(object)player == (Object)null)
 		{
 			return false;
@@ -29429,11 +30145,6 @@ public class SprayCan : HeldEntity
 		if (!player.IsOnGround() && !player.IsFlying)
 		{
 			LastReskinError = PlayerInAir;
-			return false;
-		}
-		if (targetSkin != 0 && !player.blueprints.CheckSkinOwnership(targetSkin, player))
-		{
-			LastReskinError = ConstructionErrors.SkinNotOwned;
 			return false;
 		}
 		OBB val = targetEnt.WorldSpaceBounds();
@@ -29452,7 +30163,7 @@ public class SprayCan : HeldEntity
 			LastReskinError = CannotReskinInMonument;
 			return false;
 		}
-		return targetEnt.CanBeReskinned(player);
+		return true;
 	}
 
 	private bool ValidateRedirectSwap(BaseEntity entity, ItemDefinition targetRedirect, BasePlayer player)
@@ -29485,7 +30196,14 @@ public class SprayCan : HeldEntity
 		return true;
 	}
 
-	public void ShowLastReskinError(BasePlayer player)
+	private static void ClearLastReskinError()
+	{
+		LastReskinError = Phrase.op_Implicit(string.Empty);
+		LastReskinErrorEntity = null;
+		LastReskinErrorArgString = string.Empty;
+	}
+
+	public static void ShowLastReskinError(BasePlayer player)
 	{
 		if (!LastReskinError.IsEmpty())
 		{
@@ -29524,6 +30242,7 @@ public class SprayCan : HeldEntity
 			buildingBlock.SetWallpaper(id, side);
 			Analytics.Azure.OnWallpaperPlaced(msg.player, buildingBlock, id, side, reskin: true);
 			ClientRPC(RpcTarget.NetworkGroup("Client_ReskinResult"), 1, buildingBlock.net.ID);
+			ClientRPC(RpcTarget.NetworkGroup("Client_ChangeSprayColour"), -1);
 			using (FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate))
 			{
 				flagsUpdateScope.Set(Flags.Busy, b: true);
@@ -29776,14 +30495,12 @@ public class SprayCan : HeldEntity
 	[RPC_Server]
 	[RPC_Server.IsActiveItem]
 	[RPC_Server.CallsPerSecond(3uL)]
-	private void Server_SetEntityColour(RPCMessage msg)
+	private void Server_SetEntityColor(RPCMessage msg)
 	{
 		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
 		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0097: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
 		NetworkableId uid = msg.read.EntityID();
 		uint num = msg.read.UInt32();
 		BasePlayer player = msg.player;
@@ -29792,32 +30509,33 @@ public class SprayCan : HeldEntity
 			flagsUpdateScope.Set(Flags.Busy, b: true);
 		}
 		((FacepunchBehaviour)this).Invoke(actionClearBusy, 0.1f);
-		if ((Object)(object)player == (Object)null || !player.CanBuild())
-		{
-			return;
-		}
 		BaseEntity baseEntity = BaseNetworkable.serverEntities.Find(uid) as BaseEntity;
-		if (!((Object)(object)baseEntity != (Object)null) || Vector3.SqrMagnitude(((Component)player).transform.position - ((Component)baseEntity).transform.position) > 16f)
+		if (TrySetEntityColor(player, baseEntity, num))
 		{
-			return;
+			ClientRPC(RpcTarget.NetworkGroup("Client_RecolorResult"), baseEntity.net.ID, num);
 		}
-		if (baseEntity is BuildingBlock { customColour: var customColour } buildingBlock)
+	}
+
+	public static bool TrySetEntityColor(BasePlayer player, BaseEntity targetEntity, uint colorId)
+	{
+		if (!targetEntity.TryGetSprayCanColorable(out var colorable) || !colorable.colorDataset.IsValidId(colorId))
 		{
-			buildingBlock.SetCustomColour(num);
-			Analytics.Azure.OnEntityColorChanged(player, buildingBlock, customColour, num);
-			return;
+			return false;
 		}
-		int i = 0;
-		for (int count = baseEntity.Components.Count; i < count; i++)
+		ClearLastReskinError();
+		if (!ValidatePlayerCanSpray(player, targetEntity))
 		{
-			EntityComponentBase entityComponentBase = baseEntity.Components[i];
-			if (entityComponentBase is SprayCanColorChangeEntityComponent { currentColorIndex: var currentColorIndex } sprayCanColorChangeEntityComponent)
-			{
-				sprayCanColorChangeEntityComponent.Server_UpdateColor(num);
-				Analytics.Azure.OnEntityColorChanged(player, entityComponentBase.GetBaseEntity(), currentColorIndex, num);
-				break;
-			}
+			ShowLastReskinError(player);
+			return false;
 		}
+		uint colorId2 = colorable.colorId;
+		if (colorId2 == colorId)
+		{
+			return false;
+		}
+		colorable.SetColorId(colorId);
+		Analytics.Azure.OnEntityColorChanged(player, targetEntity, colorId2, colorId);
+		return true;
 	}
 }
 
@@ -30091,6 +30809,8 @@ public class SprayCanSpray_Freehand : SprayCanSpray
 
 	public const int MaxLinePointLength = 60;
 
+	public const int MaxFinishedLinePointLength = 70;
+
 	public const float SimplifyTolerance = 0.008f;
 
 	private bool AcceptingChanges => editingPlayer.IsValid(serverside: true);
@@ -30171,7 +30891,7 @@ public class SprayCanSpray_Freehand : SprayCanSpray
 				TimeWarning val2 = TimeWarning.New("Server_FinishEditing", 0);
 				try
 				{
-					RepeatedElementLimitScope val4 = msg.read.UseRepeatedElementLimit(60);
+					RepeatedElementLimitScope val4 = msg.read.UseRepeatedElementLimit(70);
 					try
 					{
 						TimeWarning val3 = TimeWarning.New("Call", 0);
@@ -30320,7 +31040,7 @@ public class SprayCanSpray_Freehand : SprayCanSpray
 	}
 
 	[RPC_Server]
-	[RPC_Server.MaxRepeatedElements(60)]
+	[RPC_Server.MaxRepeatedElements(70)]
 	private void Server_FinishEditing(RPCMessage msg)
 	{
 		//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
@@ -33655,278 +34375,6 @@ public struct PointEntry
 	public Vector3 normal;
 
 	public float slack;
-}
-
-
-using System;
-
-[Serializable]
-public struct BulbSettings
-{
-	public GameObjectRef BulbPrefab;
-
-	public float Weight;
-}
-
-
-using System;
-using ConVar;
-using Network;
-using Oxide.Core;
-using UnityEngine;
-using UnityEngine.Assertions;
-
-public class SurveyCrater : BaseCombatEntity, IFlattenKeepsChildren
-{
-	private ResourceDispenser resourceDispenser;
-
-	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
-	{
-		TimeWarning val = TimeWarning.New("SurveyCrater.OnRpcMessage", 0);
-		try
-		{
-			if (rpc == 3491246334u && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - AnalysisComplete"));
-				}
-				TimeWarning val2 = TimeWarning.New("AnalysisComplete", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Call", 0);
-					try
-					{
-						RPCMessage rPCMessage = default(RPCMessage);
-						rPCMessage.connection = msg.connection;
-						rPCMessage.player = player;
-						rPCMessage.read = msg.read;
-						RPCMessage msg2 = rPCMessage;
-						AnalysisComplete(msg2);
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-				}
-				catch (Exception ex)
-				{
-					Debug.LogException(ex);
-					player.Kick("RPC Error in AnalysisComplete");
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-		return base.OnRpcMessage(player, rpc, msg);
-	}
-
-	public override void ServerInit()
-	{
-		base.ServerInit();
-		((FacepunchBehaviour)this).Invoke((Action)RemoveMe, 1800f);
-	}
-
-	public override void OnAttacked(HitInfo info)
-	{
-		_ = base.isServer;
-		base.OnAttacked(info);
-	}
-
-	public void RemoveMe()
-	{
-		Kill();
-	}
-
-	[RPC_Server]
-	public void AnalysisComplete(RPCMessage msg)
-	{
-		Interface.CallHook("OnAnalysisComplete", (object)this, (object)msg.player);
-	}
-
-	public override float AntiHackPadding()
-	{
-		return 2f;
-	}
-}
-
-
-using System;
-using ConVar;
-using Network;
-using UnityEngine;
-using UnityEngine.Assertions;
-
-public class TattooChair : BaseChair
-{
-	public const Flags Flag_CanStartTattooSession = Flags.Reserved3;
-
-	public const Flags Flag_TattooGunActive = Flags.Reserved4;
-
-	public SoundDefinition gunLoop3PDef;
-
-	private TattooStoolMountable stool;
-
-	public TattooStoolMountable Stool
-	{
-		get
-		{
-			if ((Object)(object)stool == (Object)null)
-			{
-				stool = children.Find((BaseEntity child) => child is TattooStoolMountable) as TattooStoolMountable;
-			}
-			return stool;
-		}
-	}
-
-	public override bool OnRpcMessage(BasePlayer player, uint rpc, Message msg)
-	{
-		TimeWarning val = TimeWarning.New("TattooChair.OnRpcMessage", 0);
-		try
-		{
-			if (rpc == 3010480981u && (Object)(object)player != (Object)null)
-			{
-				Assert.IsTrue(player.isServer, "SV_RPC Message is using a clientside player!");
-				if (Global.developer > 2)
-				{
-					Debug.Log((object)("SV_RPCMessage: " + ((object)player)?.ToString() + " - RPC_StartTattooSession"));
-				}
-				TimeWarning val2 = TimeWarning.New("RPC_StartTattooSession", 0);
-				try
-				{
-					TimeWarning val3 = TimeWarning.New("Conditions", 0);
-					try
-					{
-						if (!RPC_Server.CallsPerSecond.Test(3010480981u, "RPC_StartTattooSession", this, player, 1uL))
-						{
-							return true;
-						}
-						if (!RPC_Server.MaxDistance.Test(3010480981u, "RPC_StartTattooSession", this, player, 3f))
-						{
-							return true;
-						}
-					}
-					finally
-					{
-						((IDisposable)val3)?.Dispose();
-					}
-					try
-					{
-						val3 = TimeWarning.New("Call", 0);
-						try
-						{
-							RPCMessage rPCMessage = default(RPCMessage);
-							rPCMessage.connection = msg.connection;
-							rPCMessage.player = player;
-							rPCMessage.read = msg.read;
-							RPCMessage msg2 = rPCMessage;
-							RPC_StartTattooSession(msg2);
-						}
-						finally
-						{
-							((IDisposable)val3)?.Dispose();
-						}
-					}
-					catch (Exception ex)
-					{
-						Debug.LogException(ex);
-						player.Kick("RPC Error in RPC_StartTattooSession");
-					}
-				}
-				finally
-				{
-					((IDisposable)val2)?.Dispose();
-				}
-				return true;
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-		return base.OnRpcMessage(player, rpc, msg);
-	}
-
-	public override bool ShowHolsteredItemsOnBack()
-	{
-		return false;
-	}
-
-	protected override bool ShouldDisplayPickupOption(BasePlayer player)
-	{
-		if ((Object)(object)Stool == (Object)null || !Stool.AnyMounted())
-		{
-			return base.ShouldDisplayPickupOption(player);
-		}
-		return false;
-	}
-
-	[RPC_Server]
-	[RPC_Server.MaxDistance(3f)]
-	[RPC_Server.CallsPerSecond(1uL)]
-	public void RPC_StartTattooSession(RPCMessage msg)
-	{
-		if (!((Object)(object)Stool == (Object)null) && !((Object)(object)Stool.GetMounted() != (Object)(object)msg.player))
-		{
-			TryStartTattooSession();
-		}
-	}
-
-	public void TryStartTattooSession()
-	{
-		BasePlayer mounted = GetMounted();
-		if (!((Object)(object)mounted == (Object)null) && !((Object)(object)Stool == (Object)null))
-		{
-			BasePlayer mounted2 = Stool.GetMounted();
-			if (!((Object)(object)mounted2 == (Object)null))
-			{
-				mounted.StartTattooSession(mounted2);
-				UpdateTattooSessionFlag();
-			}
-		}
-	}
-
-	public override void OnPlayerMounted()
-	{
-		base.OnPlayerMounted();
-		GetMounted().inventory.UpdatedVisibleHolsteredItems();
-		TryStartTattooSession();
-	}
-
-	public override void OnPlayerDismounted(BasePlayer player)
-	{
-		base.OnPlayerDismounted(player);
-		player.inventory.UpdatedVisibleHolsteredItems();
-		player.RequestEndTattooSession();
-		UpdateTattooSessionFlag();
-	}
-
-	public void UpdateTattooSessionFlag()
-	{
-		BasePlayer mounted = GetMounted();
-		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-		flagsUpdateScope.Set(Flags.Reserved3, (Object)(object)mounted != (Object)null && !mounted.HasTattooArtist() && (Object)(object)Stool != (Object)null && Stool.AnyMounted());
-		if ((Object)(object)mounted == (Object)null || !mounted.HasTattooArtist())
-		{
-			flagsUpdateScope.Set(Flags.Reserved4, b: false);
-		}
-	}
-
-	public void SetGunActive(bool active)
-	{
-		BasePlayer mounted = GetMounted();
-		bool b = active && (Object)(object)mounted != (Object)null && mounted.HasTattooArtist();
-		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-		flagsUpdateScope.Set(Flags.Reserved4, b);
-	}
 }
 
 

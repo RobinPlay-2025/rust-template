@@ -1,3 +1,755 @@
+using System;
+using System.Collections;
+using System.IO;
+using ConVar;
+using Oxide.Core;
+using ProtoBuf;
+using UnityEngine;
+
+public class HumanNPC : NPCPlayer, IAISenses, IAIAttack, IThinker
+{
+	[Header("LOS")]
+	public int AdditionalLosBlockingLayer;
+
+	[Header("Loot")]
+	public LootContainer.LootSpawnSlot[] LootSpawnSlots;
+
+	[Header("Damage")]
+	public float aimConeScale = 2f;
+
+	public float mountedDamageScale = 1f;
+
+	public float lastDismountTime;
+
+	[NonSerialized]
+	public bool lightsOn;
+
+	public float nextZoneSearchTime;
+
+	public AIInformationZone cachedInfoZone;
+
+	public float targetAimedDuration;
+
+	private float lastAimSetTime;
+
+	public Vector3 aimOverridePosition = Vector3.zero;
+
+	public ScientistBrain Brain { get; set; }
+
+	public override float StartHealth()
+	{
+		return startHealth;
+	}
+
+	public override float StartMaxHealth()
+	{
+		return startHealth;
+	}
+
+	public override float MaxHealth()
+	{
+		if (maxHealthOverride > 0f)
+		{
+			return maxHealthOverride;
+		}
+		return startHealth;
+	}
+
+	public override bool IsLoadBalanced()
+	{
+		return true;
+	}
+
+	public override void ServerInit()
+	{
+		base.ServerInit();
+		Brain = ((Component)this).GetComponent<ScientistBrain>();
+		if (!base.isClient)
+		{
+			AIThinkManager.Add(this);
+		}
+	}
+
+	internal override void DoServerDestroy()
+	{
+		AIThinkManager.Remove(this);
+		base.DoServerDestroy();
+	}
+
+	public void LightCheck()
+	{
+		if ((TOD_Sky.Instance.IsNight && !lightsOn) || (TOD_Sky.Instance.IsDay && lightsOn))
+		{
+			LightToggle();
+			lightsOn = !lightsOn;
+		}
+	}
+
+	public override float GetAimConeScale()
+	{
+		return aimConeScale;
+	}
+
+	public override void EquipWeapon(bool skipDeployDelay = false)
+	{
+		base.EquipWeapon(skipDeployDelay);
+	}
+
+	public override void DismountObject()
+	{
+		base.DismountObject();
+		lastDismountTime = Time.time;
+	}
+
+	public bool RecentlyDismounted()
+	{
+		return Time.time < lastDismountTime + 10f;
+	}
+
+	public virtual float GetIdealDistanceFromTarget()
+	{
+		return Mathf.Max(5f, EngagementRange() * 0.75f);
+	}
+
+	public AIInformationZone GetInformationZone(Vector3 pos)
+	{
+		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+		if ((Object)(object)VirtualInfoZone != (Object)null)
+		{
+			return VirtualInfoZone;
+		}
+		if ((Object)(object)cachedInfoZone == (Object)null || Time.time > nextZoneSearchTime)
+		{
+			cachedInfoZone = AIInformationZone.GetForPoint(pos);
+			nextZoneSearchTime = Time.time + 5f;
+		}
+		return cachedInfoZone;
+	}
+
+	public float EngagementRange()
+	{
+		AttackEntity attackEntity = GetAttackEntity();
+		if (Object.op_Implicit((Object)(object)attackEntity))
+		{
+			return attackEntity.effectiveRange * (attackEntity.aiOnlyInRange ? 1f : 2f) * Brain.AttackRangeMultiplier;
+		}
+		return Brain.SenseRange;
+	}
+
+	public void SetDucked(bool flag)
+	{
+		if (Interface.CallHook("OnNpcDuck", (object)this) == null)
+		{
+			modelState.ducked = flag;
+			SendNetworkUpdate();
+		}
+	}
+
+	public virtual void TryThink()
+	{
+		ServerThink_Internal();
+	}
+
+	public override void ServerThink(float delta)
+	{
+		base.ServerThink(delta);
+		if (Brain.ShouldServerThink())
+		{
+			Brain.DoThink();
+		}
+	}
+
+	public void TickAttack(float delta, BaseCombatEntity target, bool targetIsLOS)
+	{
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ca: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d5: Unknown result type (might be due to invalid IL or missing references)
+		if ((Object)(object)target == (Object)null)
+		{
+			return;
+		}
+		Vector3 val = eyes.BodyForward();
+		Vector3 val2 = target.CenterPoint() - eyes.position;
+		float num = Vector3.Dot(val, ((Vector3)(ref val2)).normalized);
+		if (targetIsLOS)
+		{
+			if (num > 0.2f)
+			{
+				targetAimedDuration += delta;
+			}
+		}
+		else
+		{
+			if (num < 0.5f)
+			{
+				targetAimedDuration = 0f;
+			}
+			CancelBurst();
+		}
+		if (targetAimedDuration >= 0.2f && targetIsLOS)
+		{
+			bool flag = false;
+			float dist = 0f;
+			if (this != null)
+			{
+				flag = ((IAIAttack)this).IsTargetInRange((BaseEntity)target, out dist);
+			}
+			else
+			{
+				AttackEntity attackEntity = GetAttackEntity();
+				if (Object.op_Implicit((Object)(object)attackEntity))
+				{
+					dist = (((Object)(object)target != (Object)null) ? Vector3.Distance(((Component)this).transform.position, ((Component)target).transform.position) : (-1f));
+					flag = dist < attackEntity.effectiveRange * (attackEntity.aiOnlyInRange ? 1f : 2f);
+				}
+			}
+			if (flag)
+			{
+				ShotTest(dist);
+			}
+		}
+		else
+		{
+			CancelBurst();
+		}
+	}
+
+	public override void Hurt(HitInfo info)
+	{
+		if (base.isMounted)
+		{
+			info.damageTypes.ScaleAll(mountedDamageScale);
+		}
+		base.Hurt(info);
+		BaseEntity initiator = info.Initiator;
+		if ((Object)(object)initiator != (Object)null && !initiator.EqualNetID((BaseNetworkable)this))
+		{
+			Brain.Senses.Memory.SetKnown(initiator, this, null);
+		}
+	}
+
+	public float GetAimSwayScalar()
+	{
+		return 1f - Mathf.InverseLerp(1f, 3f, Time.time - lastGunShotTime);
+	}
+
+	public override Vector3 GetAimDirection()
+	{
+		//IL_0045: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
+		if ((Object)(object)Brain != (Object)null && (Object)(object)Brain.Navigator != (Object)null && Brain.Navigator.IsOverridingFacingDirection)
+		{
+			return Brain.Navigator.FacingDirectionOverride;
+		}
+		return base.GetAimDirection();
+	}
+
+	public override void SetAimDirection(Vector3 newAim)
+	{
+		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0076: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0088: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0096: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00aa: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00af: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00bf: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cf: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00fa: Unknown result type (might be due to invalid IL or missing references)
+		//IL_011c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0122: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0127: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0131: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0136: Unknown result type (might be due to invalid IL or missing references)
+		//IL_013b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0146: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0150: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0154: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0159: Unknown result type (might be due to invalid IL or missing references)
+		//IL_015e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0180: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0181: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0186: Unknown result type (might be due to invalid IL or missing references)
+		//IL_018a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0190: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0197: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ae: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01bc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01c1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01cd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01de: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01e3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01e7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ec: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0207: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0250: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0255: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0256: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0262: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0226: Unknown result type (might be due to invalid IL or missing references)
+		//IL_022b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0232: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0237: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0243: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0273: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0278: Unknown result type (might be due to invalid IL or missing references)
+		//IL_027c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0281: Unknown result type (might be due to invalid IL or missing references)
+		//IL_02a4: Unknown result type (might be due to invalid IL or missing references)
+		if (newAim == Vector3.zero || eyes.IsUnityNull() || ((Component)this).transform.IsUnityNull<Transform>())
+		{
+			return;
+		}
+		float num = Time.time - lastAimSetTime;
+		lastAimSetTime = Time.time;
+		AttackEntity attackEntity = GetAttackEntity();
+		if (Object.op_Implicit((Object)(object)attackEntity))
+		{
+			newAim = attackEntity.ModifyAIAim(newAim, GetAimSwayScalar());
+		}
+		Quaternion val;
+		if (base.isMounted)
+		{
+			BaseMountable baseMountable = GetMounted();
+			Vector3 eulerAngles = ((Component)baseMountable).transform.eulerAngles;
+			val = Quaternion.LookRotation(newAim, ((Component)baseMountable).transform.up);
+			Quaternion val2 = Quaternion.Euler(((Quaternion)(ref val)).eulerAngles);
+			Quaternion val3 = Quaternion.LookRotation(((Component)this).transform.InverseTransformDirection(val2 * Vector3.forward), ((Component)this).transform.up);
+			Vector3 eulerAngles2 = ((Quaternion)(ref val3)).eulerAngles;
+			eulerAngles2 = BaseMountable.ConvertVector(eulerAngles2);
+			Quaternion val4 = Quaternion.Euler(Mathf.Clamp(eulerAngles2.x, baseMountable.pitchClamp.x, baseMountable.pitchClamp.y), Mathf.Clamp(eulerAngles2.y, baseMountable.yawClamp.x, baseMountable.yawClamp.y), eulerAngles.z);
+			Quaternion val5 = Quaternion.LookRotation(((Component)this).transform.TransformDirection(val4 * Vector3.forward), ((Component)this).transform.up);
+			newAim = BaseMountable.ConvertVector(((Quaternion)(ref val5)).eulerAngles);
+		}
+		else
+		{
+			BaseEntity baseEntity = GetParentEntity();
+			if (!baseEntity.IsUnityNull())
+			{
+				Vector3 val6 = ((Component)baseEntity).transform.InverseTransformDirection(newAim);
+				Vector3 val7 = default(Vector3);
+				((Vector3)(ref val7))..ctor(newAim.x, val6.y, newAim.z);
+				eyes.rotation = Quaternion.Lerp(eyes.rotation, Quaternion.LookRotation(val7, ((Component)baseEntity).transform.up), num * 25f);
+				val = eyes.bodyRotation;
+				viewAngles = ((Quaternion)(ref val)).eulerAngles;
+				ServerRotation = Quaternion.Euler(0f, viewAngles.y, 0f);
+				return;
+			}
+		}
+		eyes.rotation = (base.isMounted ? Quaternion.Slerp(eyes.rotation, Quaternion.Euler(newAim), num * 70f) : Quaternion.Lerp(eyes.rotation, Quaternion.LookRotation(newAim, ((Component)this).transform.up), num * 25f));
+		val = eyes.rotation;
+		viewAngles = ((Quaternion)(ref val)).eulerAngles;
+		if (!base.isMounted)
+		{
+			ServerRotation = Quaternion.Euler(0f, viewAngles.y, 0f);
+		}
+	}
+
+	public void SetStationaryAimPoint(Vector3 aimAt)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+		aimOverridePosition = aimAt;
+	}
+
+	public void ClearStationaryAimPoint()
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+		aimOverridePosition = Vector3.zero;
+	}
+
+	public override bool ShouldDropActiveItem()
+	{
+		return false;
+	}
+
+	public override void AttackerInfo(DeathInfo info)
+	{
+		base.AttackerInfo(info);
+		if (base.inventory.containerBelt.GetSlot(0) == null)
+		{
+			BaseMountable baseMountable = GetMounted();
+			if ((Object)(object)baseMountable != (Object)null && baseMountable is PTBoatTurret pTBoatTurret)
+			{
+				info.inflictorName = pTBoatTurret.WeaponDef.shortname;
+			}
+		}
+		else
+		{
+			info.inflictorName = base.inventory.containerBelt.GetSlot(0).info.shortname;
+		}
+		if (DeathIconOverride != null && DeathIconOverride.isValid)
+		{
+			info.attackerName = Path.GetFileNameWithoutExtension(DeathIconOverride.resourcePath);
+		}
+		else
+		{
+			info.attackerName = base.ShortPrefabName;
+		}
+	}
+
+	public bool IsThreat(BaseEntity entity)
+	{
+		return IsTarget(entity);
+	}
+
+	public bool IsTarget(BaseEntity entity)
+	{
+		if (entity is BasePlayer && !entity.IsNpc)
+		{
+			return true;
+		}
+		if (entity is BasePet)
+		{
+			return true;
+		}
+		if (entity is ScarecrowNPC)
+		{
+			return true;
+		}
+		return false;
+	}
+
+	public bool IsFriendly(BaseEntity entity)
+	{
+		if ((Object)(object)entity == (Object)null)
+		{
+			return false;
+		}
+		return entity.prefabID == prefabID;
+	}
+
+	public bool CanAttack(BaseEntity entity)
+	{
+		return true;
+	}
+
+	public bool IsTargetInRange(BaseEntity entity, out float dist)
+	{
+		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
+		dist = Vector3.Distance(((Component)entity).transform.position, ((Component)this).transform.position);
+		return dist <= EngagementRange();
+	}
+
+	public bool CanSeeTarget(BaseEntity entity)
+	{
+		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+		return CanSeeTarget(entity, Vector3.zero);
+	}
+
+	public bool CanSeeTarget(BaseEntity entity, Vector3 fromOffset)
+	{
+		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		BasePlayer basePlayer = entity as BasePlayer;
+		if ((Object)(object)basePlayer == (Object)null)
+		{
+			return true;
+		}
+		if (AdditionalLosBlockingLayer == 0)
+		{
+			return IsPlayerVisibleToUs(basePlayer, fromOffset, 1218519041);
+		}
+		return IsPlayerVisibleToUs(basePlayer, fromOffset, 0x48A12001 | (1 << AdditionalLosBlockingLayer));
+	}
+
+	public bool NeedsToReload()
+	{
+		return false;
+	}
+
+	public bool Reload()
+	{
+		return true;
+	}
+
+	public float CooldownDuration()
+	{
+		return 5f;
+	}
+
+	public bool IsOnCooldown()
+	{
+		return false;
+	}
+
+	public bool StartAttacking(BaseEntity entity)
+	{
+		return true;
+	}
+
+	public void StopAttacking()
+	{
+	}
+
+	public float GetAmmoFraction()
+	{
+		return AmmoFractionRemaining();
+	}
+
+	public BaseEntity GetBestTarget()
+	{
+		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0069: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00aa: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00af: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00be: Unknown result type (might be due to invalid IL or missing references)
+		BaseEntity result = null;
+		float num = -1f;
+		foreach (BaseEntity player in Brain.Senses.Players)
+		{
+			if (!((Object)(object)player == (Object)null) && !(player.Health() <= 0f) && Interface.CallHook("OnNpcTarget", (object)this, (object)player) == null)
+			{
+				float num2 = Vector3.Distance(((Component)player).transform.position, ((Component)this).transform.position);
+				float num3 = 1f - Mathf.InverseLerp(1f, Brain.SenseRange, num2);
+				Vector3 val = ((Component)player).transform.position - eyes.position;
+				float num4 = Vector3.Dot(((Vector3)(ref val)).normalized, eyes.BodyForward());
+				num3 += Mathf.InverseLerp(Brain.VisionCone, 1f, num4) / 2f;
+				num3 += (Brain.Senses.Memory.IsLOS(player) ? 2f : 0f);
+				if (num3 > num)
+				{
+					result = player;
+					num = num3;
+				}
+			}
+		}
+		return result;
+	}
+
+	public void AttackTick(float delta, BaseEntity target, bool targetIsLOS)
+	{
+		BaseCombatEntity target2 = target as BaseCombatEntity;
+		TickAttack(delta, target2, targetIsLOS);
+	}
+
+	public void UseHealingItem(Item item)
+	{
+		((MonoBehaviour)this).StartCoroutine(Heal(item));
+	}
+
+	private IEnumerator Heal(Item item)
+	{
+		UpdateActiveItem(item.uid);
+		Item activeItem = GetActiveItem();
+		MedicalTool heldItem = activeItem.GetHeldEntity() as MedicalTool;
+		if (!((Object)(object)heldItem == (Object)null))
+		{
+			yield return (object)new WaitForSeconds(1f);
+			heldItem.ServerUse();
+			Heal(MaxHealth());
+			yield return (object)new WaitForSeconds(2f);
+			EquipWeapon();
+		}
+	}
+
+	public Item FindHealingItem()
+	{
+		if ((Object)(object)Brain == (Object)null)
+		{
+			return null;
+		}
+		if (!Brain.CanUseHealingItems)
+		{
+			return null;
+		}
+		if (base.inventory == null || base.inventory.containerBelt == null)
+		{
+			return null;
+		}
+		for (int i = 0; i < base.inventory.containerBelt.capacity; i++)
+		{
+			Item slot = base.inventory.containerBelt.GetSlot(i);
+			if (slot != null && slot.amount > 1 && (Object)(object)(slot.GetHeldEntity() as MedicalTool) != (Object)null)
+			{
+				return slot;
+			}
+		}
+		return null;
+	}
+
+	protected override void ApplyLoot(NPCPlayerCorpse corpse)
+	{
+		base.ApplyLoot(corpse);
+		if (LootSpawnSlots.Length != 0)
+		{
+			LootContainer.LootSpawnSlot[] lootSpawnSlots = LootSpawnSlots;
+			for (int i = 0; i < lootSpawnSlots.Length; i++)
+			{
+				LootContainer.LootSpawnSlot lootSpawnSlot = lootSpawnSlots[i];
+				for (int j = 0; j < lootSpawnSlot.numberToSpawn; j++)
+				{
+					if ((string.IsNullOrEmpty(lootSpawnSlot.onlyWithLoadoutNamed) || lootSpawnSlot.onlyWithLoadoutNamed == GetLoadoutName()) && Random.Range(0f, 1f) <= lootSpawnSlot.probability)
+					{
+						lootSpawnSlot.definition.SpawnIntoContainer(corpse.containers[0]);
+					}
+				}
+			}
+		}
+		if (Server.npcAmmoLootMultiplier == 1f)
+		{
+			return;
+		}
+		foreach (Item item in corpse.containers[0].itemList)
+		{
+			if ((item.info.lootDistributionType & ItemDefinition.LootDistributionModifierType.FirearmAmmunition) == ItemDefinition.LootDistributionModifierType.FirearmAmmunition)
+			{
+				item.amount = Mathf.Max(1, Mathf.RoundToInt((float)item.amount * Server.npcAmmoLootMultiplier));
+			}
+		}
+	}
+
+	public override bool IsOnGround()
+	{
+		return true;
+	}
+}
+
+
+using UnityEngine;
+
+public class HumanPathFinder : BasePathFinder
+{
+	private BaseEntity npc;
+
+	public void Init(BaseEntity npc)
+	{
+		this.npc = npc;
+	}
+
+	public override AIMovePoint GetBestRoamPoint(Vector3 anchorPos, Vector3 currentPos, Vector3 currentDirection, float anchorClampDistance, float lookupMaxRange = 20f)
+	{
+		//IL_003d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
+		AIInformationZone aIInformationZone = null;
+		if (npc is HumanNPC humanNPC)
+		{
+			aIInformationZone = ((!((Object)(object)humanNPC.VirtualInfoZone != (Object)null)) ? humanNPC.GetInformationZone(currentPos) : humanNPC.VirtualInfoZone);
+		}
+		if ((Object)(object)aIInformationZone == (Object)null)
+		{
+			return null;
+		}
+		return GetBestRoamPoint(aIInformationZone, anchorPos, currentPos, currentDirection, anchorClampDistance, lookupMaxRange);
+	}
+
+	private AIMovePoint GetBestRoamPoint(AIInformationZone aiZone, Vector3 anchorPos, Vector3 currentPos, Vector3 currentDirection, float clampDistance, float lookupMaxRange)
+	{
+		//IL_001e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0069: Unknown result type (might be due to invalid IL or missing references)
+		//IL_007b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00db: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00dc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0139: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0141: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0099: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0163: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016b: Unknown result type (might be due to invalid IL or missing references)
+		if ((Object)(object)aiZone == (Object)null)
+		{
+			return null;
+		}
+		bool flag = clampDistance > -1f;
+		float num = float.NegativeInfinity;
+		AIPoint aIPoint = null;
+		int pointCount;
+		AIPoint[] movePointsInRange = aiZone.GetMovePointsInRange(anchorPos, lookupMaxRange, out pointCount);
+		if (movePointsInRange == null || pointCount <= 0)
+		{
+			return null;
+		}
+		for (int i = 0; i < pointCount; i++)
+		{
+			AIPoint aIPoint2 = movePointsInRange[i];
+			if (!((Component)((Component)aIPoint2).transform.parent).gameObject.activeSelf)
+			{
+				continue;
+			}
+			float num2 = Mathf.Abs(currentPos.y - ((Component)aIPoint2).transform.position.y);
+			bool flag2 = currentPos.y < WaterSystem.OceanLevel;
+			if (!flag2 && ((!flag2 && ((Component)aIPoint2).transform.position.y < WaterSystem.OceanLevel) || (currentPos.y >= WaterSystem.OceanLevel && num2 > 5f)))
+			{
+				continue;
+			}
+			float num3 = 0f;
+			float num4 = Vector3.Dot(currentDirection, Vector3Ex.Direction2D(((Component)aIPoint2).transform.position, currentPos));
+			num3 += Mathf.InverseLerp(-1f, 1f, num4) * 100f;
+			if (!aIPoint2.InUse())
+			{
+				num3 += 1000f;
+			}
+			num3 += (1f - Mathf.InverseLerp(1f, 10f, num2)) * 100f;
+			float num5 = Vector3.Distance(currentPos, ((Component)aIPoint2).transform.position);
+			if (num5 <= 1f)
+			{
+				num3 -= 3000f;
+			}
+			if (flag)
+			{
+				float num6 = Vector3.Distance(anchorPos, ((Component)aIPoint2).transform.position);
+				if (num6 <= clampDistance)
+				{
+					num3 += 1000f;
+					num3 += (1f - Mathf.InverseLerp(0f, clampDistance, num6)) * 200f * Random.Range(0.8f, 1f);
+				}
+			}
+			else if (num5 > 3f)
+			{
+				num3 += Mathf.InverseLerp(3f, lookupMaxRange, num5) * 50f;
+			}
+			if (num3 > num)
+			{
+				aIPoint = aIPoint2;
+				num = num3;
+			}
+		}
+		return aIPoint as AIMovePoint;
+	}
+}
+
+
+public interface IThinker
+{
+	void TryThink();
+}
+
+
 using System.Collections.Generic;
 using Rust.Ai;
 using UnityEngine;
@@ -9813,6 +10565,7 @@ public class BoatAI : BaseEntity
 		{
 			_boatAI.OnAdd(vehicle);
 			vehicle.BeenAttacked += _boatAI.BoatAttacked;
+			vehicle.MounteeAttacked += _boatAI.CrewAttacked;
 			vehicle.Died += _boatAI.BoatDied;
 			vehicle.OnDismountAll += _boatAI.KillAllRemainingScientists;
 			_boatAI.OnAttached();
@@ -9831,6 +10584,7 @@ public class BoatAI : BaseEntity
 		{
 			_boatAI.OnRemove(vehicle);
 			vehicle.BeenAttacked -= _boatAI.BoatAttacked;
+			vehicle.MounteeAttacked -= _boatAI.CrewAttacked;
 			vehicle.Died -= _boatAI.BoatDied;
 			vehicle.OnDismountAll -= _boatAI.KillAllRemainingScientists;
 		}
@@ -9937,6 +10691,8 @@ public class BoatAI : BaseEntity
 
 	private const float ROAM_BEACH_RANGE = 50f;
 
+	private const float ROAM_BOARDING_RANGE = 5f;
+
 	private const float SHORE_RUN_DISTANCE = 20f;
 
 	private const float SHORE_RUN_TIME_MIN = 60f;
@@ -9957,9 +10713,19 @@ public class BoatAI : BaseEntity
 
 	private const float GIVE_UP_IGNORE_TIME = 120f;
 
+	private const float MAX_TARGET_DEPTH = 1f;
+
+	private const float MAX_CHASE_DEPTH = 5f;
+
+	private const float MAX_TARGET_HEIGHT = 20f;
+
+	private const float RETALIATE_TIME = 45f;
+
+	private const float CLIMB_AWAY_GRACE_TIME = 10f;
+
 	private const float RETARGET_INTERVAL = 1f;
 
-	private const float DRIVER_SWAP_DELAY = 3f;
+	private const float DRIVER_SWAP_DELAY = 6f;
 
 	private const int CONTEXT_RESOLUTION = 16;
 
@@ -9968,6 +10734,8 @@ public class BoatAI : BaseEntity
 	private Vector3 _chaseStartPosition;
 
 	private readonly Dictionary<ulong, float> _ignoredUntil = new Dictionary<ulong, float>();
+
+	private readonly Dictionary<ulong, float> _engageAtAnyHeightUntil = new Dictionary<ulong, float>();
 
 	private bool _isLeaving;
 
@@ -10856,7 +11624,7 @@ public class BoatAI : BaseEntity
 			_replacingDriver = true;
 			_timeSinceDriverDied = TimeSince.op_Implicit(0f);
 		}
-		if (TimeSince.op_Implicit(_timeSinceDriverDied) < 3f || baseMountable.AnyMounted())
+		if (TimeSince.op_Implicit(_timeSinceDriverDied) < 6f || baseMountable.AnyMounted())
 		{
 			return true;
 		}
@@ -11002,6 +11770,7 @@ public class BoatAI : BaseEntity
 			if ((Object)(object)mounted != (Object)null && mounted is HumanNPC humanNPC && (Object)(object)humanNPC != (Object)null)
 			{
 				humanNPC.Brain.SetThinkMode(AIThinkMode.None);
+				humanNPC.Brain.Navigator.ClearFacingDirectionOverride();
 			}
 		}
 	}
@@ -11248,8 +12017,8 @@ public class BoatAI : BaseEntity
 
 	public bool IsPlayerTargetValid(BasePlayer ply)
 	{
-		//IL_0108: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0123: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0134: Unknown result type (might be due to invalid IL or missing references)
+		//IL_014f: Unknown result type (might be due to invalid IL or missing references)
 		if ((Object)(object)ply == (Object)null)
 		{
 			if (PRINT_DEBUGS)
@@ -11290,6 +12059,14 @@ public class BoatAI : BaseEntity
 			}
 			return false;
 		}
+		if (IsTooHighToEngage(ply))
+		{
+			if (PRINT_DEBUGS)
+			{
+				Debug.LogWarning((object)("[BoatAI] Invalid target: " + ply.displayName + " too high up to engage"));
+			}
+			return false;
+		}
 		object obj = Interface.CallHook("IOnNpcTarget", (object)this, (object)ply);
 		if (obj is bool)
 		{
@@ -11307,14 +12084,59 @@ public class BoatAI : BaseEntity
 		return true;
 	}
 
-	public bool HasLineOfSightToPlayer(BasePlayer ply)
+	public static bool IsTooDeepToSee(BasePlayer ply)
+	{
+		return GetHeadDepth(ply) > 1f;
+	}
+
+	public static bool IsTooDeepToChase(BasePlayer ply)
+	{
+		return GetHeadDepth(ply) > 5f;
+	}
+
+	public static float GetHeadDepth(BasePlayer ply)
+	{
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		return WaterSystem.OceanLevel - ply.eyes.position.y;
+	}
+
+	private bool IsTooHighToEngage(BasePlayer ply)
+	{
+		if (IsAboveTargetHeight(ply))
+		{
+			if (_engageAtAnyHeightUntil.TryGetValue(ply.userID, out var value))
+			{
+				return !(Time.time < value);
+			}
+			return true;
+		}
+		return false;
+	}
+
+	private static bool IsAboveTargetHeight(BasePlayer ply)
 	{
 		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+		return ply.eyes.position.y - WaterSystem.OceanLevel > 20f;
+	}
+
+	private void EngageAtAnyHeightFor(ulong userID, float duration)
+	{
+		_engageAtAnyHeightUntil.TryGetValue(userID, out var value);
+		_engageAtAnyHeightUntil[userID] = Mathf.Max(value, Time.time + duration);
+	}
+
+	public bool HasLineOfSightToPlayer(BasePlayer ply)
+	{
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
+		if (IsTooDeepToSee(ply))
+		{
+			return false;
+		}
 		return GamePhysics.LineOfSight(_boat.CenterPoint() + Vector3.up * ((Bounds)(ref _boat.bounds)).extents.y, ply.eyes.position, 161546496, _boat);
 	}
 
@@ -11335,18 +12157,27 @@ public class BoatAI : BaseEntity
 		return playerTarget.Player.userID == ply.userID;
 	}
 
-	private static bool IsThreat(BasePlayer ply)
+	private bool IsThreat(BasePlayer ply)
 	{
-		return ply.GetThreatLevel() > 0.5f;
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		if (!(ply.GetThreatLevel() > 0.5f))
+		{
+			return _boat.Distance(((Component)ply).transform.position) < 5f;
+		}
+		return true;
 	}
 
 	private bool IsIgnoredByCrew(BasePlayer ply)
 	{
-		if (Roaming && !IsThreat(ply))
+		if (!IsTooDeepToSee(ply) && !IsTooHighToEngage(ply))
 		{
-			return !IsSameAsActiveTarget(ply);
+			if (Roaming && !IsThreat(ply))
+			{
+				return !IsSameAsActiveTarget(ply);
+			}
+			return false;
 		}
-		return false;
+		return true;
 	}
 
 	public static void SpawnBoatGroup(Vector2 pos, Quaternion rot, HashSet<RHIB> ActiveRHIBS = null, bool registerWithDeepSea = false, bool spawnsPT = true)
@@ -11789,6 +12620,7 @@ public class BoatAI : BaseEntity
 			ExitState();
 			_boat.RemoveAIDriver(runCallbacks: false);
 			_boat.BeenAttacked -= BoatAttacked;
+			_boat.MounteeAttacked -= CrewAttacked;
 			BoatAICoordination.Unregister(this);
 			if (InGroup)
 			{
@@ -12144,12 +12976,20 @@ public class BoatAI : BaseEntity
 		{
 			return;
 		}
-		bool num = HasLineOfSightToPlayer(playerTarget.Player);
-		if (num)
+		if (!IsAboveTargetHeight(playerTarget.Player))
+		{
+			EngageAtAnyHeightFor(playerTarget.Player.userID, 10f);
+		}
+		bool flag = HasLineOfSightToPlayer(playerTarget.Player);
+		if (flag)
 		{
 			ShareSighting(playerTarget.Player);
 		}
-		if (!num || playerTarget.Player.IsWounded())
+		else if (PRINT_DEBUGS && IsTooDeepToSee(playerTarget.Player))
+		{
+			Debug.Log((object)$"[BoatAI] {playerTarget.Player.displayName} is {GetHeadDepth(playerTarget.Player):F1}m under, too deep to see. Dropping them at {5f}m or after {45f - (Time.time - playerTarget.LastSeen):F0}s unseen");
+		}
+		if (!flag || playerTarget.Player.IsWounded())
 		{
 			BasePlayer basePlayer = FindClosestPlayerTarget(playerTarget.Player);
 			if ((Object)(object)basePlayer != (Object)null && !basePlayer.IsWounded())
@@ -12267,10 +13107,9 @@ public class BoatAI : BaseEntity
 	private BasePlayer FindClosestPlayerTarget(BasePlayer ignore = null)
 	{
 		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0087: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00d9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00aa: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00bf: Unknown result type (might be due to invalid IL or missing references)
 		TimeWarning val = TimeWarning.New("BoatAI.FindTarget", 0);
 		try
 		{
@@ -12282,7 +13121,7 @@ public class BoatAI : BaseEntity
 				float num = float.MaxValue;
 				foreach (BasePlayer item in (List<BasePlayer>)(object)val2)
 				{
-					if (!((Object)(object)item == (Object)(object)ignore) && IsPlayerTargetValid(item) && IsPlayerInRange(item, _searchRange) && !(((Component)item).transform.position.y < -5f) && (!Roaming || IsThreat(item)) && !BoatAICoordination.IsTargetClaimedByAnotherGroup(this, item) && HasLineOfSightToPlayer(item))
+					if (!((Object)(object)item == (Object)(object)ignore) && IsPlayerTargetValid(item) && IsPlayerInRange(item, _searchRange) && (!Roaming || IsThreat(item)) && !BoatAICoordination.IsTargetClaimedByAnotherGroup(this, item) && HasLineOfSightToPlayer(item))
 					{
 						float num2 = Vector3.SqrMagnitude(((Component)item).transform.position - ((Component)_boat).transform.position);
 						if (item.IsWounded())
@@ -12311,27 +13150,47 @@ public class BoatAI : BaseEntity
 
 	private void BoatAttacked(HitInfo info)
 	{
-		if (!((Object)(object)info.InitiatorPlayer != (Object)null))
+		BasePlayer initiatorPlayer = info.InitiatorPlayer;
+		if (!((Object)(object)initiatorPlayer == (Object)null) && !initiatorPlayer.IsNpc)
+		{
+			RememberAttacker(initiatorPlayer);
+			if (IsPlayerTargetValid(initiatorPlayer))
+			{
+				PursuePlayer(initiatorPlayer, Time.time);
+			}
+		}
+	}
+
+	private void CrewAttacked(HitInfo info)
+	{
+		BasePlayer initiatorPlayer = info.InitiatorPlayer;
+		if (!((Object)(object)initiatorPlayer == (Object)null) && !initiatorPlayer.IsNpc)
+		{
+			RememberAttacker(initiatorPlayer);
+			if (!IsSameAsActiveTarget(initiatorPlayer) && IsPlayerTargetValid(initiatorPlayer))
+			{
+				PursuePlayer(initiatorPlayer, Time.time);
+			}
+		}
+	}
+
+	private void RememberAttacker(BasePlayer attacker)
+	{
+		ulong userID = attacker.userID;
+		_ignoredUntil.Remove(userID);
+		EngageAtAnyHeightFor(userID, 45f);
+		ListHashSet<BoatAI> val = (InGroup ? BoatAICoordination.GetGroupMembers(GroupId) : null);
+		if (val == null)
 		{
 			return;
 		}
-		BasePlayer initiatorPlayer = info.InitiatorPlayer;
-		ulong userID = initiatorPlayer.userID;
-		_ignoredUntil.Remove(userID);
-		ListHashSet<BoatAI> val = (InGroup ? BoatAICoordination.GetGroupMembers(GroupId) : null);
-		if (val != null)
+		for (int i = 0; i < val.Count; i++)
 		{
-			for (int i = 0; i < val.Count; i++)
+			if ((Object)(object)val[i] != (Object)null)
 			{
-				if ((Object)(object)val[i] != (Object)null)
-				{
-					val[i]._ignoredUntil.Remove(userID);
-				}
+				val[i]._ignoredUntil.Remove(userID);
+				val[i].EngageAtAnyHeightFor(userID, 45f);
 			}
-		}
-		if (IsPlayerTargetValid(initiatorPlayer))
-		{
-			PursuePlayer(info.InitiatorPlayer, Time.time);
 		}
 	}
 
@@ -13271,6 +14130,7 @@ private class InputProvider : IAiInputProvider
 	{
 		_boatAI.OnAdd(vehicle);
 		vehicle.BeenAttacked += _boatAI.BoatAttacked;
+		vehicle.MounteeAttacked += _boatAI.CrewAttacked;
 		vehicle.Died += _boatAI.BoatDied;
 		vehicle.OnDismountAll += _boatAI.KillAllRemainingScientists;
 		_boatAI.OnAttached();
@@ -13289,6 +14149,7 @@ private class InputProvider : IAiInputProvider
 	{
 		_boatAI.OnRemove(vehicle);
 		vehicle.BeenAttacked -= _boatAI.BoatAttacked;
+		vehicle.MounteeAttacked -= _boatAI.CrewAttacked;
 		vehicle.Died -= _boatAI.BoatDied;
 		vehicle.OnDismountAll -= _boatAI.KillAllRemainingScientists;
 	}
@@ -13661,36 +14522,36 @@ public sealed class PlayerTarget : IAITarget
 	{
 		get
 		{
-			//IL_0048: Unknown result type (might be due to invalid IL or missing references)
-			//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0035: Unknown result type (might be due to invalid IL or missing references)
-			//IL_003a: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0054: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0059: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0055: Unknown result type (might be due to invalid IL or missing references)
 			//IL_005a: Unknown result type (might be due to invalid IL or missing references)
-			//IL_005f: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0062: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0042: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0066: Unknown result type (might be due to invalid IL or missing references)
 			//IL_0067: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0080: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0085: Unknown result type (might be due to invalid IL or missing references)
-			//IL_008a: Unknown result type (might be due to invalid IL or missing references)
-			//IL_008b: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0090: Unknown result type (might be due to invalid IL or missing references)
+			//IL_006c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_006f: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0074: Unknown result type (might be due to invalid IL or missing references)
+			//IL_008d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0092: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0097: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0098: Unknown result type (might be due to invalid IL or missing references)
+			//IL_009d: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00ba: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00bb: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00c6: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00cb: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a6: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00a7: Unknown result type (might be due to invalid IL or missing references)
 			//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00ae: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00b4: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00b9: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00be: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0099: Unknown result type (might be due to invalid IL or missing references)
-			//IL_009a: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00a0: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00aa: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00ce: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00c7: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00cd: Unknown result type (might be due to invalid IL or missing references)
-			if ((Object)(object)_player == (Object)null)
+			//IL_00b2: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00b7: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00db: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00d5: Unknown result type (might be due to invalid IL or missing references)
+			//IL_00da: Unknown result type (might be due to invalid IL or missing references)
+			if ((Object)(object)_player == (Object)null || _player.IsDead())
 			{
 				return null;
 			}
@@ -13720,11 +14581,8 @@ public sealed class PlayerTarget : IAITarget
 
 	public bool IsValid(BoatAI self)
 	{
-		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0092: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ab: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0094: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009f: Unknown result type (might be due to invalid IL or missing references)
 		if (!Position.HasValue)
 		{
 			return false;
@@ -13746,12 +14604,12 @@ public sealed class PlayerTarget : IAITarget
 			}
 			return false;
 		}
-		if (Mathf.Abs(((Component)player).transform.position.y - ((Component)self).transform.position.y) > 30f)
+		if (BoatAI.IsTooDeepToChase(player))
 		{
-			return false;
-		}
-		if (((Component)player).transform.position.y < -12f)
-		{
+			if (BoatAI.PRINT_DEBUGS)
+			{
+				Debug.Log((object)$"Leaving seek state - {player.displayName} dove {BoatAI.GetHeadDepth(player):F1}m under, too deep to chase.");
+			}
 			return false;
 		}
 		if (Vector3Ex.Distance2D(((Component)player).transform.position, ((Component)self).transform.position) >= self.SearchRange)
@@ -20029,7 +20887,12 @@ public class ConstructionSkin : BasePrefab
 		parent.gameManager.Retire(((Component)this).gameObject);
 	}
 
-	public virtual uint GetStartingDetailColour(uint playerColourIndex)
+	public virtual uint GetStartingDetailColor(uint preferredColorId)
+	{
+		return 0u;
+	}
+
+	public virtual uint GetPreferredColorId(BasePlayer player)
 	{
 		return 0u;
 	}
@@ -20038,28 +20901,40 @@ public class ConstructionSkin : BasePrefab
 
 using UnityEngine;
 
-[CreateAssetMenu(menuName = "Rust/Construction Colour Lookup")]
-public class ConstructionSkin_ColourLookup : ScriptableObject
-{
-	public Texture2D Sample;
-
-	public Color[] AllColours;
-}
-
-
-using UnityEngine;
-
 public class ConstructionSkin_CustomDetail : ConstructionSkin
 {
-	public ConstructionSkin_ColourLookup ColourLookup;
+	[ColorDatasetIdentifier]
+	public string colorDatasetIdentifier;
 
-	public override uint GetStartingDetailColour(uint playerColourIndex)
+	public EntityColorSwapLookup.ColorDataset colorDataset
 	{
-		if (playerColourIndex != 0)
+		get
 		{
-			return (uint)Mathf.Clamp((float)playerColourIndex, 1f, (float)(ColourLookup.AllColours.Length + 1));
+			if (!EntityColorSwapLookup.instance.TryGetColorDataset(colorDatasetIdentifier, out var result))
+			{
+				return null;
+			}
+			return result;
 		}
-		return (uint)Random.Range(1, ColourLookup.AllColours.Length + 1);
+	}
+
+	public override uint GetStartingDetailColor(uint preferredColorId)
+	{
+		EntityColorSwapLookup.ColorDataset colorDataset = this.colorDataset;
+		if (colorDataset == null)
+		{
+			return 0u;
+		}
+		if (colorDataset.IsValidId(preferredColorId))
+		{
+			return preferredColorId;
+		}
+		return (uint)Random.Range(1, colorDataset.count + 1);
+	}
+
+	public override uint GetPreferredColorId(BasePlayer player)
+	{
+		return colorDataset?.GetPlayerPreference(player) ?? 0;
 	}
 }
 
@@ -28473,1562 +29348,6 @@ public struct MeshInstance
 			data = MeshCache.Get(value);
 		}
 	}
-}
-
-
-using System.Collections.Generic;
-using ConVar;
-using Facepunch;
-using UnityEngine;
-using UnityEngine.Rendering;
-
-public class MeshRendererData
-{
-	public List<List<int>> triangles;
-
-	public List<Vector3> vertices;
-
-	public List<Vector3> normals;
-
-	public List<Vector4> tangents;
-
-	public List<Color32> colors32;
-
-	public List<Vector2> uv;
-
-	public List<Vector2> uv2;
-
-	public List<Vector4> positions;
-
-	public void Alloc()
-	{
-		if (triangles == null)
-		{
-			triangles = Pool.Get<List<List<int>>>();
-		}
-		if (vertices == null)
-		{
-			vertices = Pool.Get<List<Vector3>>();
-		}
-		if (normals == null)
-		{
-			normals = Pool.Get<List<Vector3>>();
-		}
-		if (tangents == null)
-		{
-			tangents = Pool.Get<List<Vector4>>();
-		}
-		if (colors32 == null)
-		{
-			colors32 = Pool.Get<List<Color32>>();
-		}
-		if (uv == null)
-		{
-			uv = Pool.Get<List<Vector2>>();
-		}
-		if (uv2 == null)
-		{
-			uv2 = Pool.Get<List<Vector2>>();
-		}
-		if (positions == null)
-		{
-			positions = Pool.Get<List<Vector4>>();
-		}
-	}
-
-	public void Free()
-	{
-		if (triangles != null)
-		{
-			foreach (List<int> triangle in triangles)
-			{
-				List<int> current = triangle;
-				Pool.FreeUnmanaged<int>(ref current);
-			}
-			Pool.FreeUnmanaged<List<int>>(ref triangles);
-		}
-		if (vertices != null)
-		{
-			Pool.FreeUnmanaged<Vector3>(ref vertices);
-		}
-		if (normals != null)
-		{
-			Pool.FreeUnmanaged<Vector3>(ref normals);
-		}
-		if (tangents != null)
-		{
-			Pool.FreeUnmanaged<Vector4>(ref tangents);
-		}
-		if (colors32 != null)
-		{
-			Pool.FreeUnmanaged<Color32>(ref colors32);
-		}
-		if (uv != null)
-		{
-			Pool.FreeUnmanaged<Vector2>(ref uv);
-		}
-		if (uv2 != null)
-		{
-			Pool.FreeUnmanaged<Vector2>(ref uv2);
-		}
-		if (positions != null)
-		{
-			Pool.FreeUnmanaged<Vector4>(ref positions);
-		}
-	}
-
-	public void Clear()
-	{
-		if (triangles != null)
-		{
-			foreach (List<int> triangle in triangles)
-			{
-				List<int> current = triangle;
-				Pool.FreeUnmanaged<int>(ref current);
-			}
-			triangles.Clear();
-		}
-		if (vertices != null)
-		{
-			vertices.Clear();
-		}
-		if (normals != null)
-		{
-			normals.Clear();
-		}
-		if (tangents != null)
-		{
-			tangents.Clear();
-		}
-		if (colors32 != null)
-		{
-			colors32.Clear();
-		}
-		if (uv != null)
-		{
-			uv.Clear();
-		}
-		if (uv2 != null)
-		{
-			uv2.Clear();
-		}
-		if (positions != null)
-		{
-			positions.Clear();
-		}
-	}
-
-	public void Apply(Mesh mesh, MeshRendererBatch batch)
-	{
-		mesh.Clear();
-		mesh.subMeshCount = ((triangles == null) ? 1 : triangles.Count);
-		if (vertices != null)
-		{
-			mesh.SetVertices(vertices);
-		}
-		if (triangles != null)
-		{
-			for (int i = 0; i < triangles.Count; i++)
-			{
-				mesh.SetTriangles(triangles[i], i);
-			}
-		}
-		if (normals != null)
-		{
-			if (normals.Count == vertices.Count)
-			{
-				mesh.SetNormals(normals);
-			}
-			else if (normals.Count > 0 && Batching.verbose > 0)
-			{
-				Debug.LogWarning((object)"Skipping renderer normals because some meshes were missing them.");
-			}
-		}
-		if (tangents != null)
-		{
-			if (tangents.Count == vertices.Count)
-			{
-				mesh.SetTangents(tangents);
-			}
-			else if (tangents.Count > 0 && Batching.verbose > 0)
-			{
-				Debug.LogWarning((object)"Skipping renderer tangents because some meshes were missing them.");
-			}
-		}
-		if (colors32 != null)
-		{
-			if (colors32.Count == vertices.Count)
-			{
-				mesh.SetColors(colors32);
-			}
-			else if (colors32.Count > 0 && Batching.verbose > 0)
-			{
-				Debug.LogWarning((object)"Skipping renderer colors because some meshes were missing them.", (Object)(object)batch);
-			}
-		}
-		if (uv != null)
-		{
-			if (uv.Count == vertices.Count)
-			{
-				mesh.SetUVs(0, uv);
-			}
-			else if (uv.Count > 0 && Batching.verbose > 0)
-			{
-				Debug.LogWarning((object)"Skipping renderer uvs because some meshes were missing them.");
-			}
-		}
-		if (uv2 != null)
-		{
-			if (uv2.Count == vertices.Count)
-			{
-				mesh.SetUVs(1, uv2);
-			}
-			else if (uv2.Count > 0 && Batching.verbose > 0)
-			{
-				Debug.LogWarning((object)"Skipping renderer uv2s because some meshes were missing them.");
-			}
-		}
-		if (positions != null)
-		{
-			mesh.SetUVs(2, positions);
-		}
-	}
-
-	public void Combine(MeshRendererGroup meshGroup, MeshRendererLookup rendererLookup)
-	{
-		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0067: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0129: Unknown result type (might be due to invalid IL or missing references)
-		//IL_012e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_013f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0144: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0177: Unknown result type (might be due to invalid IL or missing references)
-		//IL_017c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01a7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ac: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01b0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01b7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01be: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01cc: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01ce: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01d3: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01db: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01e2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01e9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01f0: Unknown result type (might be due to invalid IL or missing references)
-		//IL_01f7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0259: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0221: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0226: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02b6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0283: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0313: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02e0: Unknown result type (might be due to invalid IL or missing references)
-		Vector3 val4 = default(Vector3);
-		for (int i = 0; i < ((List<MeshRendererInstance>)(object)meshGroup).Count; i++)
-		{
-			MeshRendererInstance instance = ((List<MeshRendererInstance>)(object)meshGroup)[i];
-			Matrix4x4 val = Matrix4x4.TRS(instance.position, instance.rotation, instance.scale);
-			MeshCache.Data data = instance.data;
-			int num = data.submeshes.Length;
-			for (int j = 0; j < num; j++)
-			{
-				if (triangles.Count <= j)
-				{
-					triangles.Add(Pool.Get<List<int>>());
-				}
-				SubMeshDescriptor val2 = data.submeshes[j];
-				int num2 = vertices.Count - ((SubMeshDescriptor)(ref val2)).firstVertex;
-				int indexCount = ((SubMeshDescriptor)(ref val2)).indexCount;
-				int vertexCount = ((SubMeshDescriptor)(ref val2)).vertexCount;
-				int num3 = ((data.normals.Length != 0) ? vertexCount : 0);
-				int num4 = ((data.tangents.Length != 0) ? vertexCount : 0);
-				int num5 = ((data.colors32.Length != 0) ? vertexCount : 0);
-				int num6 = vertexCount;
-				int num7 = vertexCount;
-				List<int> list = triangles[j];
-				for (int k = 0; k < indexCount; k++)
-				{
-					int num8 = data.triangles[k + ((SubMeshDescriptor)(ref val2)).indexStart];
-					list.Add(num2 + num8);
-				}
-				for (int l = 0; l < vertexCount; l++)
-				{
-					vertices.Add(((Matrix4x4)(ref val)).MultiplyPoint3x4(data.vertices[l + ((SubMeshDescriptor)(ref val2)).firstVertex]));
-					positions.Add(Vector4.op_Implicit(instance.position));
-				}
-				for (int m = 0; m < num3; m++)
-				{
-					normals.Add(((Matrix4x4)(ref val)).MultiplyVector(data.normals[m + ((SubMeshDescriptor)(ref val2)).firstVertex]));
-				}
-				for (int n = 0; n < num4; n++)
-				{
-					Vector4 val3 = data.tangents[n + ((SubMeshDescriptor)(ref val2)).firstVertex];
-					((Vector3)(ref val4))..ctor(val3.x, val3.y, val3.z);
-					Vector3 val5 = ((Matrix4x4)(ref val)).MultiplyVector(val4);
-					tangents.Add(new Vector4(val5.x, val5.y, val5.z, val3.w));
-				}
-				if (data.colors32.Length == 0)
-				{
-					for (int num9 = 0; num9 < vertexCount; num9++)
-					{
-						colors32.Add(Color32.op_Implicit(Color.white));
-					}
-				}
-				else
-				{
-					for (int num10 = 0; num10 < num5; num10++)
-					{
-						colors32.Add(data.colors32[num10 + ((SubMeshDescriptor)(ref val2)).firstVertex]);
-					}
-				}
-				if (data.uv.Length == 0)
-				{
-					for (int num11 = 0; num11 < num6; num11++)
-					{
-						uv.Add(Vector2.zero);
-					}
-				}
-				else
-				{
-					for (int num12 = 0; num12 < num6; num12++)
-					{
-						uv.Add(data.uv[num12 + ((SubMeshDescriptor)(ref val2)).firstVertex]);
-					}
-				}
-				if (data.uv2.Length == 0)
-				{
-					for (int num13 = 0; num13 < num7; num13++)
-					{
-						uv2.Add(Vector2.zero);
-					}
-				}
-				else
-				{
-					for (int num14 = 0; num14 < num7; num14++)
-					{
-						uv2.Add(data.uv2[num14 + ((SubMeshDescriptor)(ref val2)).firstVertex]);
-					}
-				}
-			}
-			rendererLookup.Add(instance);
-		}
-	}
-}
-
-
-public sealed class MeshRendererGroup : BasePooledList<MeshRendererInstance, MeshRendererGroup>
-{
-}
-
-
-using UnityEngine;
-
-public struct MeshRendererInstance
-{
-	public Renderer renderer;
-
-	public OBB bounds;
-
-	public Vector3 position;
-
-	public Quaternion rotation;
-
-	public Vector3 scale;
-
-	public MeshCache.Data data;
-
-	public Mesh mesh
-	{
-		get
-		{
-			return data.mesh;
-		}
-		set
-		{
-			data = MeshCache.Get(value);
-		}
-	}
-
-	public int GetVertexCount()
-	{
-		return data.vertices.Length;
-	}
-}
-
-
-using System.Collections.Generic;
-using UnityEngine;
-
-public class MeshRendererLookup
-{
-	public class LookupGroup
-	{
-		public List<LookupEntry> data = new List<LookupEntry>();
-
-		public void Clear()
-		{
-			data.Clear();
-		}
-
-		public void Add(MeshRendererInstance instance)
-		{
-			data.Add(new LookupEntry(instance));
-		}
-
-		public LookupEntry Get(int index)
-		{
-			return data[index];
-		}
-	}
-
-	public struct LookupEntry
-	{
-		public Renderer renderer;
-
-		public LookupEntry(MeshRendererInstance instance)
-		{
-			renderer = instance.renderer;
-		}
-	}
-
-	public LookupGroup src = new LookupGroup();
-
-	public LookupGroup dst = new LookupGroup();
-
-	public void Apply()
-	{
-		LookupGroup lookupGroup = src;
-		src = dst;
-		dst = lookupGroup;
-		dst.Clear();
-	}
-
-	public void Clear()
-	{
-		dst.Clear();
-	}
-
-	public void Add(MeshRendererInstance instance)
-	{
-		dst.Add(instance);
-	}
-
-	public LookupEntry Get(int index)
-	{
-		return src.Get(index);
-	}
-}
-
-
-using System.Collections.Generic;
-
-public class LookupGroup
-{
-	public List<LookupEntry> data = new List<LookupEntry>();
-
-	public void Clear()
-	{
-		data.Clear();
-	}
-
-	public void Add(MeshRendererInstance instance)
-	{
-		data.Add(new LookupEntry(instance));
-	}
-
-	public LookupEntry Get(int index)
-	{
-		return data[index];
-	}
-}
-
-
-using UnityEngine;
-
-public struct LookupEntry
-{
-	public Renderer renderer;
-
-	public LookupEntry(MeshRendererInstance instance)
-	{
-		renderer = instance.renderer;
-	}
-}
-
-
-using UnityEngine;
-using UnityEngine.Rendering;
-
-public class RendererInfo : ComponentInfo<Renderer>
-{
-	public ShadowCastingMode shadows;
-
-	public Material material;
-
-	public Mesh mesh;
-
-	public MeshFilter meshFilter;
-
-	public override void Reset()
-	{
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		component.shadowCastingMode = shadows;
-		if (Object.op_Implicit((Object)(object)material))
-		{
-			component.sharedMaterial = material;
-		}
-		Renderer obj = component;
-		SkinnedMeshRenderer val = (SkinnedMeshRenderer)(object)((obj is SkinnedMeshRenderer) ? obj : null);
-		if (val != null)
-		{
-			val.sharedMesh = mesh;
-		}
-		else if (component is MeshRenderer)
-		{
-			meshFilter.sharedMesh = mesh;
-		}
-	}
-
-	public override void Setup()
-	{
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
-		shadows = component.shadowCastingMode;
-		material = component.sharedMaterial;
-		Renderer obj = component;
-		SkinnedMeshRenderer val = (SkinnedMeshRenderer)(object)((obj is SkinnedMeshRenderer) ? obj : null);
-		if (val != null)
-		{
-			mesh = val.sharedMesh;
-		}
-		else if (component is MeshRenderer)
-		{
-			meshFilter = ((Component)this).GetComponent<MeshFilter>();
-			mesh = meshFilter.sharedMesh;
-		}
-	}
-}
-
-
-using Development.Attributes;
-using UnityEngine;
-
-[ResetStaticFields]
-public class CullWhenInside : MonoBehaviour, IClientComponent, IFlattenKeepsDescendants
-{
-}
-
-
-public class DecalBlood : DecalRecycle
-{
-}
-
-
-using System;
-
-public abstract class DecalComponent : PrefabAttribute
-{
-	protected override Type GetIndexedType()
-	{
-		return typeof(DecalComponent);
-	}
-}
-
-
-using UnityEngine;
-
-public class DecalOffset : DecalComponent
-{
-	[Tooltip("Offset along the relative y-axis")]
-	public float offset;
-}
-
-
-using UnityEngine;
-
-public class DecalRecycle : BasePrefab, IClientComponent, IEffectRecycle
-{
-	public float LifeTime = 60f;
-
-	[Range(1f, 50f)]
-	public int WarmedUpAmount = 1;
-}
-
-
-public static class DecalRecycleEx
-{
-}
-
-
-public class DecalRotate : DecalComponent
-{
-	[MinMax(0f, 360f)]
-	public MinMax range = new MinMax(0f, 360f);
-}
-
-
-public class DecalScale : DecalComponent
-{
-	[MinMax(0f, 2f)]
-	public MinMax range = new MinMax(0.9f, 1.1f);
-
-	public bool uniform = true;
-}
-
-
-using System;
-using UnityEngine;
-
-public class DemoShotPlayback : MonoBehaviour
-{
-	[Flags]
-	public enum TrackMask
-	{
-		None = 0,
-		Position = 1,
-		Fov = 4,
-		Dof = 8,
-		Parent = 0x10,
-		RotationXTilt = 0x20,
-		RotationYPan = 0x40,
-		RotationZRoll = 0x80,
-		All = 0xFD
-	}
-}
-
-
-using System;
-
-[Flags]
-public enum TrackMask
-{
-	None = 0,
-	Position = 1,
-	Fov = 4,
-	Dof = 8,
-	Parent = 0x10,
-	RotationXTilt = 0x20,
-	RotationYPan = 0x40,
-	RotationZRoll = 0x80,
-	All = 0xFD
-}
-
-
-public class DemoShotRecorder : SingletonComponent<DemoShotRecorder>
-{
-}
-
-
-public static class DemoShotHelpers
-{
-}
-
-
-using System;
-using UnityEngine;
-
-[Obsolete]
-public class DontBecomeSolidWithPlayerInside : MonoBehaviour, IClientComponent
-{
-}
-
-
-using UnityEngine;
-
-[RequireComponent(typeof(Camera))]
-public class DrawCameraFrustum : MonoBehaviour
-{
-	[SerializeField]
-	private Material lineMaterial;
-}
-
-
-using UnityEngine;
-
-public class DynamicZNear : MonoBehaviour
-{
-	public float minimum = 0.05f;
-
-	public float maximum = 1f;
-}
-
-
-using System;
-
-public static class EAC
-{
-	[Flags]
-	public enum SystemConfig
-	{
-		None = 0,
-		CryptoProcessor = 1,
-		SecureBoot = 2,
-		KernelCodeIntegrity = 4,
-		IOMMU = 8,
-		Default = 3
-	}
-}
-
-
-using System;
-
-[Flags]
-public enum SystemConfig
-{
-	None = 0,
-	CryptoProcessor = 1,
-	SecureBoot = 2,
-	KernelCodeIntegrity = 4,
-	IOMMU = 8,
-	Default = 3
-}
-
-
-using UnityEngine;
-
-public class FollowCamera : MonoBehaviour, IClientComponent
-{
-	private void LateUpdate()
-	{
-		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
-		if (!((Object)(object)MainCamera.mainCamera == (Object)null))
-		{
-			((Component)this).transform.position = MainCamera.position;
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public class Gib : ListComponent<Gib>
-{
-	public static int gibCount;
-
-	public MeshFilter _meshFilter;
-
-	public MeshRenderer _meshRenderer;
-
-	public MeshCollider _meshCollider;
-
-	public BoxCollider _boxCollider;
-
-	public SphereCollider _sphereCollider;
-
-	public CapsuleCollider _capsuleCollider;
-
-	public Rigidbody _rigidbody;
-
-	public static string GetEffect(PhysicsMaterial physicMaterial)
-	{
-		return physicMaterial.GetNameLower() switch
-		{
-			"wood" => "assets/bundled/prefabs/fx/building/wood_gib.prefab", 
-			"concrete" => "assets/bundled/prefabs/fx/building/stone_gib.prefab", 
-			"metal" => "assets/bundled/prefabs/fx/building/metal_sheet_gib.prefab", 
-			"rock" => "assets/bundled/prefabs/fx/building/stone_gib.prefab", 
-			"flesh" => "assets/bundled/prefabs/fx/building/wood_gib.prefab", 
-			_ => "assets/bundled/prefabs/fx/building/wood_gib.prefab", 
-		};
-	}
-}
-
-
-using UnityEngine;
-using UnityEngine.UI;
-
-public class IconCharm : MonoBehaviour, IClientComponent
-{
-	public Image Icon;
-
-	public GameObject ClearRoot;
-
-	public Tooltip tooltip;
-
-	public GameObject currentlySelectedRoot;
-
-	public static Phrase clearPhrase = new Phrase("charms.clear", "Clear");
-}
-
-
-using UnityEngine;
-using UnityEngine.UI;
-
-public class IconSkin : MonoBehaviour, IItemIconChanged, IClientComponent
-{
-	public Image icon;
-
-	public GameObject currentlySelectedRoot;
-}
-
-
-using System;
-using Rust.UI;
-using UnityEngine;
-using UnityEngine.UI;
-
-public class IconSkinPicker : MonoBehaviour
-{
-	public GameObjectRef pickerIcon;
-
-	public GameObject container;
-
-	public Action skinChangedEvent;
-
-	public Action<AccessoryItem> charmChangedEvent;
-
-	public ScrollRect scroller;
-
-	public SearchFilterInput searchFilter;
-
-	[Header("Charms")]
-	public CharmPicker charmPicker;
-
-	public Image currentCharmIcon;
-
-	public GameObject noCharmIcon;
-
-	[Space]
-	public RustButton skinsButton;
-
-	public RustButton charmsButton;
-
-	public static Phrase defaultSkin = new Phrase("skin.default", "Default");
-
-	public static Phrase randomSkin = new Phrase("skin.random", "Random");
-}
-
-
-using System.Collections.Generic;
-using UnityEngine;
-
-[DefaultExecutionOrder(-1)]
-public class LightEx : UpdateBehaviour, IClientComponent
-{
-	public bool alterColor;
-
-	public float colorTimeScale = 1f;
-
-	public Color colorA = Color.red;
-
-	public Color colorB = Color.yellow;
-
-	public AnimationCurve blendCurve = new AnimationCurve();
-
-	public bool loopColor = true;
-
-	public bool alterIntensity;
-
-	public float intensityTimeScale = 1f;
-
-	public AnimationCurve intenseCurve = new AnimationCurve();
-
-	public float intensityCurveScale = 3f;
-
-	public bool loopIntensity = true;
-
-	public bool randomOffset;
-
-	public float randomIntensityStartScale = -1f;
-
-	public List<Light> syncLights = new List<Light>(0);
-
-	protected void OnValidate()
-	{
-		CheckConflict(((Component)this).gameObject);
-	}
-
-	public static bool CheckConflict(GameObject go)
-	{
-		return false;
-	}
-}
-
-
-using Development.Attributes;
-using UnityEngine;
-
-[ResetStaticFields]
-public class LightGroupAtTime : FacepunchBehaviour, IFlattenKeepsChildren
-{
-	public float IntensityOverride = 1f;
-
-	public AnimationCurve IntensityScaleOverTime;
-
-	public Transform SearchRoot;
-
-	[Header("Power Settings")]
-	public bool requiresPower;
-
-	[Tooltip("Can NOT be entity, use new blank gameobject!")]
-	public Transform powerOverrideTransform;
-
-	public LayerMask checkLayers;
-
-	public GameObject enableWhenLightsOn;
-
-	public float timeBetweenPowerLookup;
-
-	public LightGroupAtTime()
-	{
-		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Expected O, but got Unknown
-		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0051: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0056: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0067: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0082: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009d: Unknown result type (might be due to invalid IL or missing references)
-		AnimationCurve val = new AnimationCurve();
-		val.keys = (Keyframe[])(object)new Keyframe[5]
-		{
-			new Keyframe(0f, 1f),
-			new Keyframe(8f, 0f),
-			new Keyframe(12f, 0f),
-			new Keyframe(19f, 1f),
-			new Keyframe(24f, 1f)
-		};
-		IntensityScaleOverTime = val;
-		checkLayers = LayerMask.op_Implicit(1235288065);
-		timeBetweenPowerLookup = 10f;
-		((FacepunchBehaviour)this)..ctor();
-	}
-}
-
-
-using UnityEngine;
-
-public class LocalPositionAnimation : MonoBehaviour, IClientComponent, IFlattenKeepsParent, IFlattenKeepsDescendants
-{
-	public Vector3 centerPosition;
-
-	public bool worldSpace;
-
-	public float scaleX = 1f;
-
-	public float timeScaleX = 1f;
-
-	public AnimationCurve movementX = new AnimationCurve();
-
-	public float scaleY = 1f;
-
-	public float timeScaleY = 1f;
-
-	public AnimationCurve movementY = new AnimationCurve();
-
-	public float scaleZ = 1f;
-
-	public float timeScaleZ = 1f;
-
-	public AnimationCurve movementZ = new AnimationCurve();
-}
-
-
-using UnityEngine;
-
-[ExecuteInEditMode]
-public class LookAt : MonoBehaviour, IClientComponent
-{
-	public Transform target;
-
-	private void Update()
-	{
-		if (!((Object)(object)target == (Object)null))
-		{
-			((Component)this).transform.LookAt(target);
-		}
-	}
-}
-
-
-using System;
-using UnityEngine;
-
-[ExecuteInEditMode]
-public class MainCamera : RustCamera<MainCamera>
-{
-	public static Camera mainCamera;
-
-	public static Transform mainCameraTransform;
-
-	public static Action PreCullCallback;
-
-	public static bool isValid
-	{
-		get
-		{
-			if ((Object)(object)mainCamera != (Object)null && (Object)(object)mainCameraTransform != (Object)null)
-			{
-				return ((Behaviour)mainCamera).enabled;
-			}
-			return false;
-		}
-	}
-
-	public static Vector3 velocity { get; private set; }
-
-	public static Vector3 position
-	{
-		get
-		{
-			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-			return mainCameraTransform.position;
-		}
-		set
-		{
-			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-			mainCameraTransform.position = value;
-		}
-	}
-
-	public static Vector3 forward
-	{
-		get
-		{
-			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-			return mainCameraTransform.forward;
-		}
-		set
-		{
-			//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-			if (((Vector3)(ref value)).sqrMagnitude > 0f)
-			{
-				mainCameraTransform.forward = value;
-			}
-		}
-	}
-
-	public static Vector3 right
-	{
-		get
-		{
-			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-			return mainCameraTransform.right;
-		}
-		set
-		{
-			//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-			if (((Vector3)(ref value)).sqrMagnitude > 0f)
-			{
-				mainCameraTransform.right = value;
-			}
-		}
-	}
-
-	public static Vector3 up
-	{
-		get
-		{
-			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-			return mainCameraTransform.up;
-		}
-		set
-		{
-			//IL_0018: Unknown result type (might be due to invalid IL or missing references)
-			if (((Vector3)(ref value)).sqrMagnitude > 0f)
-			{
-				((Component)mainCamera).transform.up = value;
-			}
-		}
-	}
-
-	public static Quaternion rotation
-	{
-		get
-		{
-			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-			return mainCameraTransform.rotation;
-		}
-		set
-		{
-			//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-			mainCameraTransform.rotation = value;
-		}
-	}
-
-	public static Ray Ray => new Ray(position, forward);
-}
-
-
-using System;
-using UnityEngine;
-
-public class MaterialParameterToggle : MonoBehaviour
-{
-	[Flags]
-	public enum ToggleMode
-	{
-		Detail = 0,
-		Emission = 1
-	}
-
-	[InspectorFlags]
-	public ToggleMode Toggle;
-
-	public Renderer[] TargetRenderers = (Renderer[])(object)new Renderer[0];
-
-	[ColorUsage(true, true)]
-	public Color EmissionColor;
-}
-
-
-using System;
-
-[Flags]
-public enum ToggleMode
-{
-	Detail = 0,
-	Emission = 1
-}
-
-
-using UnityEngine;
-
-public abstract class BaseMeshPaintable : MonoBehaviour, IClientComponent
-{
-	public BaseMeshPaintableSource source;
-}
-
-
-using System;
-using System.Collections.Generic;
-using Facepunch;
-using Rust;
-using UnityEngine;
-
-public abstract class BaseMeshPaintableSource : MonoBehaviour, IClientComponent
-{
-	public Vector4 uvRange = new Vector4(0f, 0f, 1f, 1f);
-
-	public int texWidth = 256;
-
-	public int texHeight = 128;
-
-	public string replacementTextureName = "_DecalTexture";
-
-	public int uvChannel = 1;
-
-	[NonSerialized]
-	public Texture2D texture;
-
-	[NonSerialized]
-	public bool isSelected;
-
-	[NonSerialized]
-	public byte[] uncensoredData;
-
-	protected static MaterialPropertyBlock Block;
-
-	public virtual bool Init()
-	{
-		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0029: Expected O, but got Unknown
-		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007d: Expected O, but got Unknown
-		bool result = false;
-		if ((Object)(object)texture == (Object)null)
-		{
-			texture = new Texture2D(texWidth, texHeight, (TextureFormat)5, false);
-			((Object)texture).name = "MeshPaintableSource_" + ((Object)((Component)this).gameObject).name;
-			((Texture)texture).wrapMode = (TextureWrapMode)1;
-			TextureEx.Clear(texture, Color32.op_Implicit(Color.clear));
-			result = true;
-		}
-		if (Block == null)
-		{
-			Block = new MaterialPropertyBlock();
-		}
-		else
-		{
-			Block.Clear();
-		}
-		ApplyPropertiesToRenderers(Block);
-		return result;
-	}
-
-	public virtual void Free()
-	{
-		if (Object.op_Implicit((Object)(object)texture))
-		{
-			Object.Destroy((Object)(object)texture);
-			texture = null;
-		}
-	}
-
-	protected virtual void OnDestroy()
-	{
-		if (Object.op_Implicit((Object)(object)texture))
-		{
-			Object.Destroy((Object)(object)texture);
-		}
-	}
-
-	public virtual Transform GetRendererTransform()
-	{
-		return ((Component)this).transform;
-	}
-
-	public virtual void GetRenderers(List<Renderer> renderers)
-	{
-		((Component)GetRendererTransform()).GetComponentsInChildren<Renderer>(true, renderers);
-	}
-
-	public virtual void ApplyPropertiesToRenderers(MaterialPropertyBlock block)
-	{
-		UpdateMaterials(block, null, forEditing: false, isSelected);
-		PooledList<Renderer> val = Pool.Get<PooledList<Renderer>>();
-		try
-		{
-			GetRenderers((List<Renderer>)(object)val);
-			foreach (Renderer item in (List<Renderer>)(object)val)
-			{
-				item.SetPropertyBlock(block);
-			}
-		}
-		finally
-		{
-			((IDisposable)val)?.Dispose();
-		}
-	}
-
-	public virtual void UpdateMaterials(MaterialPropertyBlock block, Texture2D textureOverride = null, bool forEditing = false, bool isSelected = false)
-	{
-		block.SetTexture(replacementTextureName, (Texture)(object)(textureOverride ?? texture));
-	}
-
-	public virtual Color32[] UpdateFrom(Texture2D input)
-	{
-		Init();
-		uncensoredData = null;
-		Color32[] pixels = input.GetPixels32();
-		texture.SetPixels32(pixels);
-		texture.Apply(true, false);
-		return pixels;
-	}
-
-	public void Load(byte[] data, bool blur = false)
-	{
-		uncensoredData = (blur ? data : null);
-		if (data != null && data.Length != 0)
-		{
-			Init();
-			if (!SafeImage.TryLoad(texture, data, false, 8192))
-			{
-				uncensoredData = null;
-				Clear();
-				return;
-			}
-			texture.Apply(true, false);
-			if (blur)
-			{
-				UGCCensor.Blur(texture);
-			}
-		}
-		else
-		{
-			Clear();
-		}
-	}
-
-	public void Clear()
-	{
-		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
-		if (!((Object)(object)texture == (Object)null))
-		{
-			TextureEx.Clear(texture, Color32.op_Implicit(new Color(0f, 0f, 0f, 0f)));
-			texture.Apply(true, false);
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public class BrushOutlineShell : MonoBehaviour, IClientComponent
-{
-}
-
-
-using System;
-using Rust.UI;
-using UnityEngine;
-using UnityEngine.UI;
-
-public class MeshPaintController : MonoBehaviour, IClientComponent
-{
-	public enum Tool
-	{
-		Brush,
-		Eraser,
-		ColorPicker
-	}
-
-	public enum RotateMode
-	{
-		None,
-		Movement,
-		Random
-	}
-
-	public enum DialogType
-	{
-		Standard,
-		Neon,
-		Pumpkin,
-		Tattoo
-	}
-
-	public Camera pickerCamera;
-
-	public Tool currentTool;
-
-	public Texture2D brushTexture;
-
-	public Vector2 brushScale = new Vector2(8f, 8f);
-
-	public Color brushColor = Color.white;
-
-	public Action onBrushColorChanged;
-
-	public float brushSpacing = 2f;
-
-	public float brushSpacingFactor = 0.25f;
-
-	public RawImage brushImage;
-
-	public float brushPreviewScaleMultiplier = 1f;
-
-	public Texture2D stampTexture;
-
-	[Tooltip("Stamp in the stamp texture's own colours instead of tinting it with the brush colour")]
-	public bool stampInTextureColors;
-
-	public RotateMode brushRotation;
-
-	[Tooltip("Degrees the brush is turned by while brushRotation is None")]
-	public float fixedRotation;
-
-	public bool applyDefaults;
-
-	public Texture2D defaltBrushTexture;
-
-	public float defaultBrushSize = 16f;
-
-	public Color defaultBrushColor = Color.black;
-
-	public float defaultBrushAlpha = 0.5f;
-
-	public float maxBrushScale = 32f;
-
-	public RustButton UndoButton;
-
-	public RustButton RedoButton;
-
-	public GameObject BackgroundBlocker;
-
-	public FlexibleColorPicker ColourPicker;
-
-	public DialogType dialogType;
-
-	[NonSerialized]
-	public bool usingLineTool;
-
-	[NonSerialized]
-	public bool isDrawingLine;
-
-	[NonSerialized]
-	public Vector3 startLinePosition;
-
-	[NonSerialized]
-	public Vector3 endLinePosition;
-
-	[NonSerialized]
-	public Vector3? lineDirection;
-}
-
-
-public enum Tool
-{
-	Brush,
-	Eraser,
-	ColorPicker
-}
-
-
-public enum RotateMode
-{
-	None,
-	Movement,
-	Random
-}
-
-
-public enum DialogType
-{
-	Standard,
-	Neon,
-	Pumpkin,
-	Tattoo
-}
-
-
-using UnityEngine;
-
-public class MeshPaintable : BaseMeshPaintable
-{
-	public string replacementTextureName = "_MainTex";
-
-	public int textureWidth = 256;
-
-	public int textureHeight = 256;
-
-	public Color clearColor = Color.clear;
-
-	public Texture2D targetTexture;
-
-	public bool hasChanges;
-}
-
-
-using System;
-using Unity.Collections;
-using UnityEngine;
-
-public class MeshPaintable3D : BaseMeshPaintable
-{
-	[ClientVar(Help = "(Generated) Scale multiplier for the mesh paint brush size when painting on a 3D paintable surface")]
-	public static float brushScale = 2f;
-
-	[ClientVar(Help = "(Generated) Scale multiplier for the UV buffer texture used when projecting paint onto a 3D surface; higher values improve paint resolution")]
-	public static float uvBufferScale = 2f;
-
-	public int uvChannel = 1;
-
-	public string replacementTextureName = "_MainTex";
-
-	public int textureWidth = 256;
-
-	public int textureHeight = 256;
-
-	public MeshPaintable3DManager manager;
-
-	public int objectId;
-
-	[NonSerialized]
-	public NativeArray<Color32> colorSource;
-
-	[NonSerialized]
-	public Texture2D colorSourceMask;
-
-	[NonSerialized]
-	public bool filterStamp;
-
-	[NonSerialized]
-	public bool fadeByFacing;
-
-	[NonSerialized]
-	public bool fadeByDepth;
-
-	[NonSerialized]
-	public int seamPadding;
-
-	public bool enforceObjectId;
-}
-
-
-using Unity.Mathematics;
-using UnityEngine;
-
-public class MeshPaintable3DManager : MonoBehaviour
-{
-	public struct UvTexel
-	{
-		private const float Scale = 1.5259022E-05f;
-
-		public ushort u;
-
-		public ushort v;
-
-		public ushort objectId;
-
-		public ushort facing;
-
-		public bool IsEmpty
-		{
-			get
-			{
-				if (u == 0)
-				{
-					return v == 0;
-				}
-				return false;
-			}
-		}
-
-		public float Facing => (float)(int)facing * 1.5259022E-05f;
-
-		public float3 Value => new float3((float)(int)u, (float)(int)v, (float)(int)objectId) * 1.5259022E-05f;
-	}
-
-	public Camera cameraPreview;
-
-	public Camera camera3D;
-
-	public int objectCount;
-}
-
-
-using Unity.Mathematics;
-
-public struct UvTexel
-{
-	private const float Scale = 1.5259022E-05f;
-
-	public ushort u;
-
-	public ushort v;
-
-	public ushort objectId;
-
-	public ushort facing;
-
-	public bool IsEmpty
-	{
-		get
-		{
-			if (u == 0)
-			{
-				return v == 0;
-			}
-			return false;
-		}
-	}
-
-	public float Facing => (float)(int)facing * 1.5259022E-05f;
-
-	public float3 Value => new float3((float)(int)u, (float)(int)v, (float)(int)objectId) * 1.5259022E-05f;
-}
-
-
-using UnityEngine;
-
-public class MeshPaintableSculpting : MonoBehaviour
-{
 }
 
 

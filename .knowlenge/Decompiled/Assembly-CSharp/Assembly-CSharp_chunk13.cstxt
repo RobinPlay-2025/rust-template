@@ -1,6 +1,691 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Facepunch;
+using Facepunch.Rust;
+using Network;
+using Oxide.Core;
+using ProtoBuf;
+using UnityEngine;
+
+public class ApartmentBuilding : BaseEntity
+{
+	[Serializable]
+	public class ApartmentPurchaseCost
+	{
+		public ApartmentSize Size;
+
+		public GameObjectRef Prefab;
+	}
+
+	public const string RentRoomAchievement = "RENT_APARTMENT";
+
+	public static float MaxRadiusSearch = 300f;
+
+	public ApartmentPurchaseCost[] PurchaseCosts;
+
+	private List<ApartmentRoom> rooms = new List<ApartmentRoom>();
+
+	private Dictionary<ulong, ApartmentRoom> roomLookup = new Dictionary<ulong, ApartmentRoom>();
+
+	private List<ApartmentVendor> vendors = new List<ApartmentVendor>();
+
+	private List<ApartmentMailbox> mailboxes = new List<ApartmentMailbox>();
+
+	private Dictionary<ApartmentSize, int> remainingRooms = new Dictionary<ApartmentSize, int>();
+
+	[NonSerialized]
+	public NetworkableId ClientApartmentRoomNetId;
+
+	[NonSerialized]
+	public string ClientRoomNumber;
+
+	[NonSerialized]
+	public int ClientRent;
+
+	[NonSerialized]
+	public ApartmentSize ClientRoomSize;
+
+	public static ApartmentBuilding Instance = null;
+
+	public IReadOnlyList<ApartmentRoom> Rooms => rooms;
+
+	public override bool CanUseNetworkCache(Connection connection)
+	{
+		return false;
+	}
+
+	public override void Save(SaveInfo info)
+	{
+		//IL_0099: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
+		base.Save(info);
+		ApartmentBuilding val = Pool.Get<ApartmentBuilding>();
+		info.msg.apartmentBuilding = val;
+		if (!info.forDisk)
+		{
+			val.smallRoomsLeft = (remainingRooms.TryGetValue(ApartmentSize.Small, out var value) ? value : 0);
+			val.mediumRoomsLeft = (remainingRooms.TryGetValue(ApartmentSize.Medium, out var value2) ? value2 : 0);
+			val.largeRoomsLeft = (remainingRooms.TryGetValue(ApartmentSize.Large, out var value3) ? value3 : 0);
+		}
+		if (info.forConnection != null && roomLookup.TryGetValue(info.forConnection.userid, out var value4))
+		{
+			val.clientRoomId = value4.net.ID;
+			val.clientRoomNumber = value4.RoomNumber;
+			val.clientRent = value4.MinimumRent;
+			val.clientRoomSize = (int)value4.Size;
+		}
+	}
+
+	public override void Load(LoadInfo info)
+	{
+		base.Load(info);
+		_ = info.msg.apartmentBuilding;
+	}
+
+	public override void ServerInit()
+	{
+		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
+		base.ServerInit();
+		Instance = this;
+		List<TriggerSafeZone> list = Pool.Get<List<TriggerSafeZone>>();
+		GamePhysics.OverlapSphere<TriggerSafeZone>(((Component)this).transform.position, 1f, list, 262144, (QueryTriggerInteraction)2);
+		foreach (TriggerSafeZone item in list)
+		{
+			item.Apartment = this;
+		}
+		Pool.FreeUnmanaged<TriggerSafeZone>(ref list);
+	}
+
+	public override void PostMapEntitySpawn()
+	{
+		base.PostMapEntitySpawn();
+		GrabAllApartments();
+	}
+
+	public override void PostServerLoad()
+	{
+		base.PostServerLoad();
+		GrabAllApartments();
+	}
+
+	private void GrabAllApartments()
+	{
+		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01f0: Unknown result type (might be due to invalid IL or missing references)
+		foreach (ApartmentRoom room in rooms)
+		{
+			room.Building = default(EntityRef<ApartmentBuilding>);
+		}
+		foreach (ApartmentVendor vendor in vendors)
+		{
+			vendor.BuildingRef = default(EntityRef<ApartmentBuilding>);
+		}
+		rooms.Clear();
+		roomLookup.Clear();
+		Enumerator<BaseNetworkable> enumerator3 = BaseNetworkable.serverEntities.GetEnumerator();
+		try
+		{
+			while (enumerator3.MoveNext())
+			{
+				BaseNetworkable current = enumerator3.Current;
+				if ((current is ApartmentRoom || current is ApartmentVendor || current is ApartmentMailbox) && !(Vector3.Distance(((Component)current).transform.position, ((Component)this).transform.position) > MaxRadiusSearch))
+				{
+					if (current is ApartmentRoom item)
+					{
+						rooms.Add(item);
+					}
+					if (current is ApartmentVendor item2)
+					{
+						vendors.Add(item2);
+					}
+					if (current is ApartmentMailbox item3)
+					{
+						mailboxes.Add(item3);
+					}
+				}
+			}
+		}
+		finally
+		{
+			((IDisposable)enumerator3/*cast due to .constrained prefix*/).Dispose();
+		}
+		foreach (ApartmentRoom room2 in rooms)
+		{
+			room2.Building = new EntityRef<ApartmentBuilding>(net.ID);
+			foreach (ulong owner in room2.Owners)
+			{
+				roomLookup[owner] = room2;
+			}
+		}
+		foreach (ApartmentVendor vendor2 in vendors)
+		{
+			vendor2.BuildingRef = new EntityRef<ApartmentBuilding>(net.ID);
+		}
+		foreach (ApartmentMailbox mailbox in mailboxes)
+		{
+			mailbox.Room = FindByRoomNumber(mailbox.RoomNumber);
+		}
+		UpdateRemainingRooms();
+	}
+
+	private void UpdateRemainingRooms()
+	{
+		remainingRooms.Clear();
+		foreach (ApartmentRoom room in rooms)
+		{
+			if (!room.IsCurrentlyRented())
+			{
+				remainingRooms.TryGetValue(room.Size, out var value);
+				value++;
+				remainingRooms[room.Size] = value;
+			}
+		}
+		SendNetworkUpdate();
+	}
+
+	public void OnRoomRentedChanged(ApartmentRoom room)
+	{
+		remainingRooms.TryGetValue(room.Size, out var value);
+		remainingRooms[room.Size] = (room.IsCurrentlyRented() ? (value - 1) : (value + 1));
+		SendNetworkUpdate();
+	}
+
+	public void TryPurchaseRoom(BasePlayer player, ApartmentSize size)
+	{
+		if (CanPurchaseRoom(size) && CanAffordRoom(player, size))
+		{
+			PurchaseRoom(player, size);
+		}
+	}
+
+	public void TryUpgradeRoom(BasePlayer player, ApartmentSize size)
+	{
+		if (!CanUpgradeRoom(player, size))
+		{
+			return;
+		}
+		ApartmentRoom playerApartment = GetPlayerApartment(player);
+		if ((Object)(object)playerApartment == (Object)null)
+		{
+			Debug.LogError((object)("Trying to upgrade room for player " + player.displayName + " but no current room was found!"));
+		}
+		else
+		{
+			if (Interface.CallHook("OnApartmentRoomUpgrade", (object)playerApartment, (object)player, (object)size, (object)this) != null)
+			{
+				return;
+			}
+			ApartmentRoom apartmentRoom = FetchClosestUnoccupiedRoom(size);
+			if ((Object)(object)apartmentRoom == (Object)null)
+			{
+				Debug.LogError((object)$"Player tried to upgrade to an apartment of size {size} but no unoccupied rooms were found!");
+				return;
+			}
+			int upgradeCost = GetUpgradeCost(playerApartment.Size, apartmentRoom.Size);
+			if (upgradeCost > 0)
+			{
+				player.inventory.Take(null, ItemManager.Items.Scrap.itemid, upgradeCost);
+			}
+			GiveRoomToPlayer(player, apartmentRoom);
+			TransferContentsBetweenRooms(player, playerApartment, apartmentRoom);
+			playerApartment.Checkout();
+			NotifyRoomChanged(player.userID);
+			if (player.Connection != null)
+			{
+				player.ChatMessage("You have upgraded to room " + apartmentRoom.RoomNumber);
+			}
+			Analytics.Azure.OnApartmentUpgrade(player, playerApartment, apartmentRoom, upgradeCost);
+			Interface.CallHook("OnApartmentRoomUpgraded", (object)apartmentRoom, (object)player, (object)size, (object)this);
+		}
+	}
+
+	private void TransferContentsBetweenRooms(BasePlayer player, ApartmentRoom oldRoom, ApartmentRoom newRoom)
+	{
+		TransferSingleContainer(player, oldRoom.UpkeepTerminal?.inventory, newRoom.UpkeepTerminal?.inventory);
+		ApartmentMailbox mailbox = GetMailbox(oldRoom);
+		ApartmentMailbox mailbox2 = GetMailbox(newRoom);
+		if ((Object)(object)mailbox != (Object)null)
+		{
+			TransferSingleContainer(player, mailbox.inventory, mailbox2?.inventory);
+			TransferSingleContainer(player, mailbox.InputContainer, mailbox2?.InputContainer, mailbox2?.inventory);
+		}
+		IItemContainerEntity[] array = (from x in oldRoom.Furniture.OfType<IItemContainerEntity>()
+			where !(x is LiquidContainer)
+			select x).ToArray();
+		IItemContainerEntity[] array2 = (from x in newRoom.Furniture.OfType<IItemContainerEntity>()
+			where !(x is LiquidContainer)
+			select x).ToArray();
+		List<IItemContainerEntity> list = array2.ToList();
+		PooledList<Item> val = Pool.Get<PooledList<Item>>();
+		try
+		{
+			IItemContainerEntity[] array3 = array;
+			foreach (IItemContainerEntity oldFurniture in array3)
+			{
+				IItemContainerEntity itemContainerEntity = list.FirstOrDefault((IItemContainerEntity x) => x.PrefabName == oldFurniture.PrefabName && x.inventory.capacity == oldFurniture.inventory.capacity);
+				if (itemContainerEntity == null)
+				{
+					itemContainerEntity = list.FirstOrDefault((IItemContainerEntity x) => x.PrefabName == oldFurniture.PrefabName);
+				}
+				if (itemContainerEntity != null)
+				{
+					list.Remove(itemContainerEntity);
+					StorageContainer.MoveAllInventoryItems(oldFurniture.inventory, itemContainerEntity.inventory);
+				}
+				if (oldFurniture.inventory.itemList.Count > 0)
+				{
+					((List<Item>)(object)val).AddRange((IEnumerable<Item>)oldFurniture.inventory.itemList);
+					for (int num = oldFurniture.inventory.itemList.Count - 1; num >= 0; num--)
+					{
+						oldFurniture.inventory.itemList[num].RemoveFromContainer();
+					}
+				}
+			}
+			array3 = array2;
+			foreach (IItemContainerEntity itemContainerEntity2 in array3)
+			{
+				if (itemContainerEntity2.inventory.IsFull(checkForPartialStacks: true))
+				{
+					continue;
+				}
+				for (int j = 0; j < ((List<Item>)(object)val).Count; j++)
+				{
+					Item item = ((List<Item>)(object)val)[j];
+					if (item != null && item.MoveToContainer(itemContainerEntity2.inventory))
+					{
+						((List<Item>)(object)val)[j] = null;
+					}
+				}
+			}
+			int num2 = 0;
+			foreach (Item item2 in (List<Item>)(object)val)
+			{
+				if (item2 != null)
+				{
+					num2++;
+					player.GiveItem(item2);
+				}
+			}
+			if (num2 > 0)
+			{
+				Debug.LogError((object)$"There were {num2} items that couldn't be moved from apartment {oldRoom.RoomNumber} -> {newRoom.RoomNumber} and were given to {player.displayName} instead! This shouldn't happen because each larger apartment should have enough storage");
+			}
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+	}
+
+	private static void TransferSingleContainer(BasePlayer player, ItemContainer source, ItemContainer destination, ItemContainer fallbackDestination = null)
+	{
+		if (source == null)
+		{
+			return;
+		}
+		Item[] array = source.itemList.ToArray();
+		foreach (Item item in array)
+		{
+			if ((destination == null || !item.MoveToContainer(destination)) && (fallbackDestination == null || !item.MoveToContainer(fallbackDestination)))
+			{
+				item.RemoveFromContainer();
+				player.GiveItem(item);
+			}
+		}
+	}
+
+	public ApartmentMailbox GetMailbox(ApartmentRoom room)
+	{
+		if ((Object)(object)room == (Object)null)
+		{
+			return null;
+		}
+		return mailboxes.FirstOrDefault((ApartmentMailbox x) => (Object)(object)x.Room == (Object)(object)room);
+	}
+
+	public bool CanUpgradeRoom(BasePlayer player, ApartmentSize size)
+	{
+		ApartmentSize playerApartmentSize = GetPlayerApartmentSize(player);
+		if (playerApartmentSize != 0 && playerApartmentSize < size)
+		{
+			return HasRemainingRooms(size);
+		}
+		return false;
+	}
+
+	public bool CanBuyRoom(BasePlayer player, ApartmentSize size)
+	{
+		if (GetPlayerApartmentSize(player) == ApartmentSize.None)
+		{
+			return HasRemainingRooms(size);
+		}
+		return false;
+	}
+
+	public ApartmentRoom GetPlayerApartment(BasePlayer player)
+	{
+		roomLookup.TryGetValue(player.userID, out var value);
+		return value;
+	}
+
+	public ApartmentRoom GetPlayerApartment(ulong player)
+	{
+		roomLookup.TryGetValue(player, out var value);
+		return value;
+	}
+
+	public ApartmentSize GetPlayerApartmentSize(BasePlayer player)
+	{
+		ApartmentRoom playerApartment = GetPlayerApartment(player);
+		if ((Object)(object)playerApartment == (Object)null)
+		{
+			return ApartmentSize.None;
+		}
+		return playerApartment.Size;
+	}
+
+	public bool TryCheckout(BasePlayer player)
+	{
+		if (GetPlayerApartmentSize(player) == ApartmentSize.None)
+		{
+			return false;
+		}
+		ApartmentRoom playerApartment = GetPlayerApartment(player);
+		object obj = Interface.CallHook("OnApartmentRoomCheckout", (object)player, (object)playerApartment, (object)this);
+		if (obj != null)
+		{
+			return false;
+		}
+		Analytics.Azure.OnApartmentCheckOut(player, playerApartment);
+		Checkout(playerApartment);
+		Interface.CallHook("OnApartmentRoomCheckedout", (object)player, (object)playerApartment, (object)this);
+		return true;
+	}
+
+	public void Checkout(ApartmentRoom apartment)
+	{
+		List<ulong> list = apartment.Owners.ToList();
+		foreach (ulong owner in apartment.Owners)
+		{
+			roomLookup.Remove(owner);
+		}
+		apartment.Checkout();
+		foreach (ulong item in list)
+		{
+			NotifyRoomChanged(item);
+		}
+	}
+
+	private bool CanPurchaseRoom(ApartmentSize size)
+	{
+		if (!HasRemainingRooms(size))
+		{
+			Debug.Log((object)$"Player tried to purchase an apartment of size {size} but there are no remaining rooms!");
+			return false;
+		}
+		return true;
+	}
+
+	private void PurchaseRoom(BasePlayer player, ApartmentSize size)
+	{
+		ApartmentRoom apartmentRoom = FetchClosestUnoccupiedRoom(size);
+		if ((Object)(object)apartmentRoom == (Object)null)
+		{
+			Debug.LogError((object)$"Player tried to purchase an apartment of size {size} but no unoccupied rooms were found!");
+		}
+		else if (Interface.CallHook("OnApartmentRoomPurchase", (object)apartmentRoom, (object)player, (object)size, (object)this) == null)
+		{
+			int purchaseScrapCost = GetPurchaseScrapCost(size);
+			player.inventory.Take(null, ItemManager.Items.Scrap.itemid, purchaseScrapCost);
+			GiveRoomToPlayer(player, apartmentRoom);
+			player.GiveAchievement("RENT_APARTMENT");
+			Analytics.Azure.OnApartmentCheckIn(player, apartmentRoom, purchaseScrapCost);
+			Interface.CallHook("OnApartmentRoomPurchased", (object)apartmentRoom, (object)player, (object)size, (object)this);
+		}
+	}
+
+	public void GiveRoomToPlayer(BasePlayer player, ApartmentRoom room)
+	{
+		roomLookup[player.userID] = room;
+		room.StartRentingRoom(player);
+		NotifyRoomChanged(player.userID);
+	}
+
+	private void NotifyRoomChanged(ulong player)
+	{
+		SendNetworkUpdateImmediate();
+	}
+
+	public ApartmentRoom FindByRoomNumber(string roomNumber)
+	{
+		return rooms.FirstOrDefault((ApartmentRoom x) => x.RoomNumber.Equals(roomNumber, StringComparison.OrdinalIgnoreCase));
+	}
+
+	private ApartmentRoom FetchClosestUnoccupiedRoom(ApartmentSize size)
+	{
+		return (from x in rooms
+			where !x.IsCurrentlyRented() && x.Size == size
+			orderby Vector3.Distance(((Component)x).transform.position, ((Component)this).transform.position)
+			select x).FirstOrDefault();
+	}
+
+	public static void OnTeamMembershipChanged(List<ulong> members, ulong removedPlayer = 0uL)
+	{
+		if ((Object)(object)Instance == (Object)null)
+		{
+			return;
+		}
+		TimeWarning val = TimeWarning.New("ApartmentBuilding.OnTeamMembershipChanged", 0);
+		try
+		{
+			if (removedPlayer != 0L)
+			{
+				Instance.SendNetworkUpdateForRoom(removedPlayer);
+			}
+			Instance.SendNetworkUpdateForRooms(members);
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
+		}
+	}
+
+	public void SendNetworkUpdateForRooms(List<ulong> playerList)
+	{
+		foreach (ulong player in playerList)
+		{
+			SendNetworkUpdateForRoom(player);
+		}
+	}
+
+	public void SendNetworkUpdateForRoom(ulong player)
+	{
+		ApartmentRoom playerApartment = GetPlayerApartment(player);
+		if ((Object)(object)playerApartment != (Object)null)
+		{
+			playerApartment.SendNetworkUpdate();
+		}
+	}
+
+	public bool HasRemainingRooms(ApartmentSize size)
+	{
+		if (!remainingRooms.TryGetValue(size, out var value))
+		{
+			return false;
+		}
+		return value > 0;
+	}
+
+	public int GetRemainingRoomCount(ApartmentSize size)
+	{
+		if (!remainingRooms.TryGetValue(size, out var value))
+		{
+			return 0;
+		}
+		return value;
+	}
+
+	public bool CanAffordRoom(BasePlayer player, ApartmentSize size)
+	{
+		int purchaseScrapCost = GetPurchaseScrapCost(size);
+		if (purchaseScrapCost <= 0)
+		{
+			Debug.LogError((object)$"Trying to purchase an apartment but no cost is found for size {size}!");
+			return false;
+		}
+		if (player.inventory.GetAmount(ItemManager.Items.Scrap.itemid) < purchaseScrapCost)
+		{
+			return false;
+		}
+		return true;
+	}
+
+	public bool CanAffordUpgrade(BasePlayer player, ApartmentSize currentSize, ApartmentSize targetSize)
+	{
+		int upgradeCost = GetUpgradeCost(currentSize, targetSize);
+		if (upgradeCost <= 0)
+		{
+			return true;
+		}
+		if (player.inventory.GetAmount(ItemManager.Items.Scrap.itemid) < upgradeCost)
+		{
+			return false;
+		}
+		return true;
+	}
+
+	public int GetUpgradeCost(ApartmentSize currentSize, ApartmentSize targetSize)
+	{
+		int purchaseScrapCost = GetPurchaseScrapCost(currentSize);
+		return GetPurchaseScrapCost(targetSize) - purchaseScrapCost;
+	}
+
+	private ApartmentRoom GetApartmentPrefab(ApartmentSize size)
+	{
+		ApartmentPurchaseCost apartmentPurchaseCost = PurchaseCosts.FirstOrDefault((ApartmentPurchaseCost x) => x.Size == size);
+		if (apartmentPurchaseCost == null)
+		{
+			Debug.LogError((object)$"Trying to get purchase cost for apartment size {size} but no cost was found!");
+			return null;
+		}
+		GameObject val = apartmentPurchaseCost.Prefab.Get();
+		if ((Object)(object)val == (Object)null)
+		{
+			Debug.LogError((object)$"Trying to get purchase cost for apartment size {size} but Prefab.Get() returned null!");
+			return null;
+		}
+		ApartmentRoom component = val.GetComponent<ApartmentRoom>();
+		if ((Object)(object)component == (Object)null)
+		{
+			Debug.LogError((object)$"Trying to get purchase cost for apartment size {size} but Prefab.Get() returned a prefab without an ApartmentRoom component!");
+			return null;
+		}
+		return component;
+	}
+
+	public int GetPurchaseScrapCost(ApartmentSize size)
+	{
+		ApartmentRoom apartmentPrefab = GetApartmentPrefab(size);
+		if ((Object)(object)apartmentPrefab == (Object)null)
+		{
+			return 0;
+		}
+		return apartmentPrefab.PurchaseCost;
+	}
+
+	public int GetUpkeepCost(ApartmentSize size)
+	{
+		ApartmentRoom apartmentPrefab = GetApartmentPrefab(size);
+		if ((Object)(object)apartmentPrefab == (Object)null)
+		{
+			return 0;
+		}
+		return apartmentPrefab.MinimumRent;
+	}
+}
+
+
+using System;
+
+[Serializable]
+public class ApartmentPurchaseCost
+{
+	public ApartmentSize Size;
+
+	public GameObjectRef Prefab;
+}
+
+
+using System;
+using Facepunch;
+using ProtoBuf;
+using TMPro;
+using UnityEngine;
+
+public class ApartmentMailbox : Mailbox, IHasLootPanel
+{
+	[Header("Apartment Mailbox")]
+	public string RoomNumber;
+
+	public TextMeshPro TextMesh;
+
+	[NonSerialized]
+	public ApartmentRoom Room;
+
+	private static Phrase mailboxPanelTitlePhrase = new Phrase("apartment.mailbox.lootpanel.title", "Mailbox of room {0}");
+
+	Phrase IHasLootPanel.LootPanelTitle => Phrase.op_Implicit(string.Format(mailboxPanelTitlePhrase.translated, RoomNumber));
+
+	public override bool PlayerIsOwner(BasePlayer player)
+	{
+		if ((Object)(object)Room != (Object)null)
+		{
+			return Room.IsAuthed(player.userID);
+		}
+		return false;
+	}
+
+	public override void Save(SaveInfo info)
+	{
+		//IL_005c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0048: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0061: Unknown result type (might be due to invalid IL or missing references)
+		base.Save(info);
+		info.msg.apartmentMailbox = Pool.Get<ApartmentMailbox>();
+		info.msg.apartmentMailbox.roomNumber = RoomNumber;
+		info.msg.apartmentMailbox.roomId = (NetworkableId)(((Object)(object)Room != (Object)null) ? Room.net.ID : default(NetworkableId));
+	}
+
+	public override void Load(LoadInfo info)
+	{
+		base.Load(info);
+		if (info.msg.apartmentMailbox != null)
+		{
+			RoomNumber = info.msg.apartmentMailbox.roomNumber;
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public class ApartmentOccludeeComponent : MonoBehaviour
+{
+	public Vector3 LocalPosition;
+
+	public float Radius;
+}
+
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using ConVar;
@@ -2449,17 +3134,20 @@ public class PhoneController : EntityComponent<BaseEntity>, IServerFileReceiver
 
 	public void AnswerPhone(BaseEntity.RPCMessage msg)
 	{
-		if (serverState == Telephone.CallState.Ringing && !((Object)(object)activeOtherPhoneController == (Object)null) && activeOtherPhoneController.serverState == Telephone.CallState.Dialing && !((Object)(object)activeOtherPhoneController.activeOtherPhoneController != (Object)(object)this) && CanBecomeUser(msg.player) && Interface.CallHook("OnPhoneAnswer", (object)this, (object)activeOtherPhoneController) == null)
+		if (serverState == Telephone.CallState.Ringing && !((Object)(object)activeOtherPhoneController == (Object)null) && activeOtherPhoneController.serverState == Telephone.CallState.Dialing && !((Object)(object)activeOtherPhoneController.activeOtherPhoneController != (Object)(object)this) && CanBecomeUser(msg.player))
 		{
 			if (((FacepunchBehaviour)this).IsInvoking((Action)TimeOutDialing))
 			{
 				((FacepunchBehaviour)this).CancelInvoke((Action)TimeOutDialing);
 			}
 			BasePlayer player = msg.player;
-			UpdateServerPlayer(player);
-			BeginCall();
-			activeOtherPhoneController.BeginCall();
-			Interface.CallHook("OnPhoneAnswered", (object)this, (object)activeOtherPhoneController);
+			if (Interface.CallHook("OnPhoneAnswer", (object)this, (object)activeOtherPhoneController) == null)
+			{
+				UpdateServerPlayer(player);
+				BeginCall();
+				activeOtherPhoneController.BeginCall();
+				Interface.CallHook("OnPhoneAnswered", (object)this, (object)activeOtherPhoneController);
+			}
 		}
 	}
 
@@ -3800,6 +4488,7 @@ public interface IServerFileReceiver
 }
 
 
+using System.Collections.Generic;
 using UnityEngine;
 
 public static class BaseEntityEx
@@ -3854,14 +4543,27 @@ public static class BaseEntityEx
 		return false;
 	}
 
-	public static bool HasColorData(this BaseEntity entity)
+	public static bool TryGetSprayCanColorable(this BaseEntity entity, out ISprayCanColorable colorable)
 	{
-		return EntityColorSwapLookup.instance.EntityHasColorData(entity);
-	}
-
-	public static bool TryGetColorDataset(this BaseEntity entity, out EntityColorSwapLookup.ColorDataset colorDataset)
-	{
-		return EntityColorSwapLookup.instance.TryGetEntityColorDataset(entity, out colorDataset);
+		colorable = entity as ISprayCanColorable;
+		if (colorable == null && (Object)(object)entity != (Object)null)
+		{
+			List<EntityComponentBase> components = entity.Components;
+			int i = 0;
+			for (int count = components.Count; i < count; i++)
+			{
+				if (components[i] is ISprayCanColorable sprayCanColorable)
+				{
+					colorable = sprayCanColorable;
+					break;
+				}
+			}
+		}
+		if (colorable != null)
+		{
+			return colorable.colorDataset != null;
+		}
+		return false;
 	}
 }
 
@@ -9445,18 +10147,18 @@ public class PlayerBoat : BaseBoat, Anchor.IAnchorable, TriggerHurtNotChild.IHur
 
 	public override void PostServerLoad()
 	{
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0067: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0071: Unknown result type (might be due to invalid IL or missing references)
-		//IL_008c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0079: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
 		base.PostServerLoad();
 		if (!base.isServer)
 		{
 			return;
 		}
-		if (base.health <= 0f || HasFlag(Flags.Broken))
+		if (base.health <= 0f || HasFlag(Flags.Broken) || BoatBuildingBlocks.Cached.Count == 0)
 		{
 			Kill();
 			return;
@@ -9468,6 +10170,21 @@ public class PlayerBoat : BaseBoat, Anchor.IAnchorable, TriggerHurtNotChild.IHur
 			((Component)this).transform.localEulerAngles = new Vector3(0f, ((Component)this).transform.localEulerAngles.y, 0f);
 		}
 		Init(BoatBuildingBlocks.Cached, null, halfExtents, loading: true);
+	}
+
+	public static void KillPieceWithBoat(BaseEntity piece)
+	{
+		if (!piece.IsDestroyed)
+		{
+			if (piece.GetParentEntity() is PlayerBoat playerBoat)
+			{
+				playerBoat.Kill();
+			}
+			else
+			{
+				piece.Kill();
+			}
+		}
 	}
 
 	public void ResetTimeSinceUsed()
@@ -24559,7 +25276,12 @@ public class DeepSeaFloatingCity : BaseEntity
 		}
 		if (MapMarker.isValid)
 		{
-			base.gameManager.CreateEntity(MapMarker.resourcePath, ((Component)this).transform.position, ((Component)this).transform.rotation).Spawn();
+			BaseEntity baseEntity = base.gameManager.CreateEntity(MapMarker.resourcePath, ((Component)this).transform.position, ((Component)this).transform.rotation);
+			if (baseEntity is DeepSeaFloatingCityMapMarker deepSeaFloatingCityMapMarker)
+			{
+				deepSeaFloatingCityMapMarker.CityPrefabID = prefabID;
+			}
+			baseEntity.Spawn();
 		}
 	}
 
@@ -24584,8 +25306,157 @@ public class DeepSeaFloatingCity : BaseEntity
 }
 
 
+using System;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using ConVar;
+using Facepunch;
+using Network;
+using UnityEngine;
+
 public class DeepSeaFloatingCityMapMarker : MapMarker
 {
+	private uint __sync_CityPrefabID;
+
+	[Sync(Autosave = true)]
+	public uint CityPrefabID
+	{
+		[CompilerGenerated]
+		get
+		{
+			return __sync_CityPrefabID;
+		}
+		[CompilerGenerated]
+		set
+		{
+			if (!IsSyncVarEqual(__sync_CityPrefabID, value))
+			{
+				__sync_CityPrefabID = value;
+				byte nameID = __GetWeaverID("CityPrefabID");
+				QueueSyncVar(nameID);
+			}
+		}
+	}
+
+	protected override bool WriteSyncVar(byte id, NetWrite writer)
+	{
+		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
+		if (id == 0)
+		{
+			if (Global.developer > 2)
+			{
+				NetworkableId iD = net.ID;
+				Debug.Log((object)("SyncVar Writing: CityPrefabID for " + ((object)(NetworkableId)(ref iD)/*cast due to .constrained prefix*/).ToString()));
+			}
+			SyncVarNetWrite(writer, __sync_CityPrefabID);
+			return true;
+		}
+		return base.WriteSyncVar(id, writer);
+	}
+
+	protected override bool OnSyncVar(byte id, NetRead reader, bool fromAutoSave = false)
+	{
+		if (id == 0)
+		{
+			try
+			{
+				_ = __sync_CityPrefabID;
+				uint _sync_CityPrefabID = reader.UInt32();
+				__sync_CityPrefabID = _sync_CityPrefabID;
+			}
+			catch (Exception ex)
+			{
+				Debug.LogException(ex);
+			}
+			return true;
+		}
+		return base.OnSyncVar(id, reader, fromAutoSave);
+	}
+
+	private byte __GetWeaverID(string propertyName)
+	{
+		if (propertyName == "CityPrefabID")
+		{
+			return 0;
+		}
+		return byte.MaxValue;
+	}
+
+	protected override void WriteAutoSaveSyncVars(NetWrite writer)
+	{
+		base.WriteAutoSaveSyncVars(writer);
+		WriteSyncVar(0, writer);
+	}
+
+	protected override void ReadAutoSaveSyncVars(NetRead reader)
+	{
+		base.ReadAutoSaveSyncVars(reader);
+		OnSyncVar(0, reader, fromAutoSave: true);
+	}
+
+	protected override bool AutoSaveSyncVars(SaveInfo save)
+	{
+		NetWrite val = ((BaseNetwork)Net.sv).StartWrite();
+		WriteAutoSaveSyncVars(val);
+		ValueTuple<byte[], int> buffer = val.GetBuffer();
+		byte[] item = buffer.Item1;
+		int item2 = buffer.Item2;
+		byte[] array = _autosaveBuffer;
+		if (array == null || array.Length < item2)
+		{
+			byte[] array2 = BaseEntity._autosaveBufferPool.Rent(item2);
+			while (array == null || array.Length < item2)
+			{
+				byte[] array3 = Interlocked.CompareExchange(ref _autosaveBuffer, array2, array);
+				if (array3 == array)
+				{
+					if (array3 != null)
+					{
+						BaseEntity._autosaveBufferPool.Return(array3);
+					}
+					array = array2;
+					break;
+				}
+				array = array3;
+			}
+			if (array != array2)
+			{
+				BaseEntity._autosaveBufferPool.Return(array2);
+			}
+		}
+		Buffer.BlockCopy(item, 0, array, 0, item2);
+		save.msg.baseEntity.syncVars = array;
+		Pool.Free<NetWrite>(ref val);
+		return true;
+	}
+
+	protected override bool AutoLoadSyncVars(LoadInfo load)
+	{
+		if (load.msg.baseEntity != null && load.msg.baseEntity.syncVars != null)
+		{
+			NetRead val = Pool.Get<NetRead>();
+			val.Init(load.msg.baseEntity.syncVars.AsSpan());
+			ReadAutoSaveSyncVars(val);
+			Pool.Free<NetRead>(ref val);
+		}
+		return true;
+	}
+
+	protected override void ResetSyncVars()
+	{
+		base.ResetSyncVars();
+		__sync_CityPrefabID = 0u;
+	}
+
+	protected override bool ShouldInvalidateCache(byte id)
+	{
+		if (id == 0)
+		{
+			return true;
+		}
+		return base.ShouldInvalidateCache(id);
+	}
 }
 
 
@@ -26914,6 +27785,16 @@ public interface ILootableEntity
 }
 
 
+public interface ISprayCanColorable
+{
+	EntityColorSwapLookup.ColorDataset colorDataset { get; }
+
+	uint colorId { get; }
+
+	void SetColorId(uint colorId);
+}
+
+
 using Rust.Instruments;
 using UnityEngine;
 
@@ -28539,6 +29420,8 @@ public class NPCAutoTurret : AutoTurret
 
 	private Matrix4x4 toCenterMuzzleFromPitch;
 
+	protected virtual bool HostilityRequiresSafeZonesEnabled => true;
+
 	public override void ServerInit()
 	{
 		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
@@ -28633,7 +29516,11 @@ public class NPCAutoTurret : AutoTurret
 				}
 				if (basePlayer is BasePet)
 				{
-					return base.IsEntityHostile(basePlayer);
+					if (!IgnoresHostility())
+					{
+						return base.IsEntityHostile(basePlayer);
+					}
+					return false;
 				}
 				return true;
 			}
@@ -28641,8 +29528,21 @@ public class NPCAutoTurret : AutoTurret
 			{
 				return true;
 			}
+			if (IgnoresHostility())
+			{
+				return false;
+			}
 		}
 		return base.IsEntityHostile(ent);
+	}
+
+	private bool IgnoresHostility()
+	{
+		if (HostilityRequiresSafeZonesEnabled && BaseGameMode.TryGetActiveGameMode(serverside: true, out var gameMode))
+		{
+			return !gameMode.safeZone;
+		}
+		return false;
 	}
 
 	protected override bool ShouldApplyInterference()
@@ -29170,6 +30070,13 @@ public class PlayingCardsViewmodel : MonoBehaviour
 
 	[SerializeField]
 	private Sprite blankCard;
+}
+
+
+using UnityEngine;
+
+public class ColorDatasetIdentifierAttribute : PropertyAttribute
+{
 }
 
 
@@ -30686,14 +31593,6 @@ using UnityEngine;
 public class EntityColorSwapLookup : BaseScriptableObject
 {
 	[Serializable]
-	public class EntityColorData
-	{
-		public BaseEntityRef entityPrefab;
-
-		public string colorDatasetIdentifier;
-	}
-
-	[Serializable]
 	public class ColorDataset
 	{
 		public string identifier;
@@ -30702,6 +31601,42 @@ public class EntityColorSwapLookup : BaseScriptableObject
 		public string clientConVar;
 
 		public ColorDataEntry[] colorDataEntries = Array.Empty<ColorDataEntry>();
+
+		public int count => colorDataEntries.Length;
+
+		public bool IsValidId(uint colorId)
+		{
+			if (colorId >= 1)
+			{
+				return colorId <= count;
+			}
+			return false;
+		}
+
+		public bool TryGetEntry(uint colorId, out ColorDataEntry entry)
+		{
+			entry = (IsValidId(colorId) ? colorDataEntries[colorId - 1] : null);
+			return entry != null;
+		}
+
+		public uint GetShownColorId(uint colorId)
+		{
+			return (uint)Mathf.Clamp((int)colorId, 1, count);
+		}
+
+		public uint GetPlayerPreference(BasePlayer player)
+		{
+			if ((Object)(object)player == (Object)null || string.IsNullOrEmpty(clientConVar))
+			{
+				return 0u;
+			}
+			int infoInt = player.GetInfoInt(clientConVar, 0);
+			if (infoInt <= 0 || !IsValidId((uint)infoInt))
+			{
+				return 0u;
+			}
+			return (uint)infoInt;
+		}
 	}
 
 	[Serializable]
@@ -30719,12 +31654,7 @@ public class EntityColorSwapLookup : BaseScriptableObject
 	private static EntityColorSwapLookup _instance;
 
 	[SerializeField]
-	private EntityColorData[] entityEntries = Array.Empty<EntityColorData>();
-
-	[SerializeField]
 	private ColorDataset[] colorDatasets = Array.Empty<ColorDataset>();
-
-	private Dictionary<uint, ColorDataset> _entityColorDataLookup;
 
 	private Dictionary<string, ColorDataset> _colorDatasetLookup;
 
@@ -30744,37 +31674,7 @@ public class EntityColorSwapLookup : BaseScriptableObject
 		}
 	}
 
-	private Dictionary<uint, ColorDataset> entityColorDataLookup
-	{
-		get
-		{
-			if (_entityColorDataLookup == null)
-			{
-				_entityColorDataLookup = new Dictionary<uint, ColorDataset>();
-				EntityColorData[] array = entityEntries;
-				foreach (EntityColorData entityColorData in array)
-				{
-					if (!entityColorData.entityPrefab.isValid)
-					{
-						continue;
-					}
-					BaseEntity baseEntity = entityColorData.entityPrefab.Get();
-					if (!((Object)(object)baseEntity == (Object)null))
-					{
-						if (!colorDatasetLookup.TryGetValue(entityColorData.colorDatasetIdentifier, out var value))
-						{
-							Debug.LogError((object)("Failed to retrieve a colour dataset for identifier: (" + entityColorData.colorDatasetIdentifier + ") for deployable prefab " + ((Object)baseEntity).name + " in EntityColorSwapLookup"), (Object)(object)this);
-						}
-						else
-						{
-							_entityColorDataLookup.Add(baseEntity.prefabID, value);
-						}
-					}
-				}
-			}
-			return _entityColorDataLookup;
-		}
-	}
+	public IReadOnlyList<ColorDataset> datasets => colorDatasets;
 
 	private Dictionary<string, ColorDataset> colorDatasetLookup
 	{
@@ -30796,35 +31696,25 @@ public class EntityColorSwapLookup : BaseScriptableObject
 		}
 	}
 
-	public bool EntityHasColorData(BaseEntity entity)
-	{
-		return entityColorDataLookup.ContainsKey(entity.prefabID);
-	}
-
-	public bool TryGetEntityColorDataset(BaseEntity decorDeployable, out ColorDataset colorDataset)
-	{
-		return entityColorDataLookup.TryGetValue(decorDeployable.prefabID, out colorDataset);
-	}
-
 	public bool TryGetColorDataset(string identifier, out ColorDataset colorDataset)
 	{
-		return colorDatasetLookup.TryGetValue(identifier, out colorDataset);
+		colorDataset = null;
+		if (!string.IsNullOrEmpty(identifier))
+		{
+			return colorDatasetLookup.TryGetValue(identifier, out colorDataset);
+		}
+		return false;
+	}
+
+	private void OnValidate()
+	{
+		_colorDatasetLookup = null;
 	}
 }
 
 
 using System;
-
-[Serializable]
-public class EntityColorData
-{
-	public BaseEntityRef entityPrefab;
-
-	public string colorDatasetIdentifier;
-}
-
-
-using System;
+using UnityEngine;
 
 [Serializable]
 public class ColorDataset
@@ -30835,6 +31725,42 @@ public class ColorDataset
 	public string clientConVar;
 
 	public ColorDataEntry[] colorDataEntries = Array.Empty<ColorDataEntry>();
+
+	public int count => colorDataEntries.Length;
+
+	public bool IsValidId(uint colorId)
+	{
+		if (colorId >= 1)
+		{
+			return colorId <= count;
+		}
+		return false;
+	}
+
+	public bool TryGetEntry(uint colorId, out ColorDataEntry entry)
+	{
+		entry = (IsValidId(colorId) ? colorDataEntries[colorId - 1] : null);
+		return entry != null;
+	}
+
+	public uint GetShownColorId(uint colorId)
+	{
+		return (uint)Mathf.Clamp((int)colorId, 1, count);
+	}
+
+	public uint GetPlayerPreference(BasePlayer player)
+	{
+		if ((Object)(object)player == (Object)null || string.IsNullOrEmpty(clientConVar))
+		{
+			return 0u;
+		}
+		int infoInt = player.GetInfoInt(clientConVar, 0);
+		if (infoInt <= 0 || !IsValidId((uint)infoInt))
+		{
+			return 0u;
+		}
+		return (uint)infoInt;
+	}
 }
 
 
@@ -33501,71 +34427,6 @@ public class HelicopterTurret : MonoBehaviour
 				lastSeenTargetTime = Time.realtimeSinceStartup;
 			}
 			targetVisible = flag;
-		}
-	}
-}
-
-
-using System;
-using Facepunch;
-using ProtoBuf;
-using UnityEngine;
-
-public class LockedByEntCrate : LootContainer
-{
-	[NonSerialized]
-	public BaseEntity lockingEnt;
-
-	public override void Save(SaveInfo info)
-	{
-		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
-		base.Save(info);
-		if (info.forDisk && lockingEnt.IsValid())
-		{
-			info.msg.lockedByEntCrate = Pool.Get<LockedByEntCrate>();
-			info.msg.lockedByEntCrate.lockingEntId = lockingEnt.net.ID;
-		}
-	}
-
-	public override void Load(LoadInfo info)
-	{
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		base.Load(info);
-		if (info.fromDisk && info.msg.lockedByEntCrate != null && info.msg.lockedByEntCrate.lockingEntId != default(NetworkableId))
-		{
-			lockingEnt = BaseNetworkable.serverEntities.Find(info.msg.lockedByEntCrate.lockingEntId) as BaseEntity;
-			SetLockingEnt(lockingEnt);
-		}
-	}
-
-	public void SetLockingEnt(BaseEntity ent)
-	{
-		((FacepunchBehaviour)this).CancelInvoke((Action)Think);
-		SetLocked(isLocked: false);
-		lockingEnt = ent;
-		if ((Object)(object)lockingEnt != (Object)null)
-		{
-			((FacepunchBehaviour)this).InvokeRepeating((Action)Think, Random.Range(0f, 1f), 1f);
-			SetLocked(isLocked: true);
-		}
-	}
-
-	public void SetLocked(bool isLocked)
-	{
-		using FlagsUpdateScope flagsUpdateScope = StartSetFlags(FlagsUpdateMode.SendNetworkUpdate);
-		flagsUpdateScope.Set(Flags.OnFire, isLocked);
-		flagsUpdateScope.Set(Flags.Locked, isLocked);
-	}
-
-	public void Think()
-	{
-		if ((Object)(object)lockingEnt == (Object)null && IsLocked())
-		{
-			SetLockingEnt(null);
 		}
 	}
 }

@@ -407,6 +407,7 @@ public class EmojiGallery : MonoBehaviour
 
 
 using UnityEngine;
+using UnityEngine.Video;
 
 [CreateAssetMenu(menuName = "Rust/Emoji Config")]
 public class RustEmojiConfig : ScriptableObject
@@ -414,6 +415,8 @@ public class RustEmojiConfig : ScriptableObject
 	public bool Hide;
 
 	public RustEmojiLibrary.EmojiSource Source;
+
+	public VideoClip SkinViewerVideo;
 }
 
 
@@ -1862,35 +1865,31 @@ using UnityEngine.UI;
 
 public class Crosshair : BaseMonoBehaviour
 {
+	public enum HitKind
+	{
+		Hit,
+		Kill
+	}
+
 	public static bool Enabled = true;
 
 	public Image Image;
 
 	public bool IsSettingsPreview;
 
-	public Canvas reticleCanvas;
+	public GameObject hitPreviewButton;
 
-	public RectTransform reticleTransform;
+	public Canvas reticleCanvas;
 
 	public CanvasGroup reticleAlpha;
 
-	public Image imageCenter;
-
-	public Image imageCenterOutline;
-
-	public Image imageTop;
-
-	public Image imageBottom;
-
-	public Image imageLeft;
-
-	public Image imageRight;
-
-	public Outline[] outlineComponents;
+	public CrosshairGraphic reticleGraphic;
 
 	public RectTransform hitNotifyMarker;
 
 	public CanvasGroup hitNotifyAlpha;
+
+	public CrosshairGraphic hitNotifyGraphic;
 
 	public static Crosshair instance;
 
@@ -1903,6 +1902,1423 @@ public class Crosshair : BaseMonoBehaviour
 	public float aimconeLerpSpeed = 15f;
 
 	public GameObjectRef pointsSplashEffect;
+}
+
+
+public enum HitKind
+{
+	Hit,
+	Kill
+}
+
+
+using System;
+using System.Numerics;
+using System.Text;
+using UnityEngine;
+
+public static class CrosshairCode
+{
+	private struct BitWriter
+	{
+		public BigInteger Value;
+
+		private int position;
+
+		public void Write(int value, int bits)
+		{
+			Value |= new BigInteger(value & ((1 << bits) - 1)) << position;
+			position += bits;
+		}
+
+		public void Write(bool value)
+		{
+			Write(value ? 1 : 0, 1);
+		}
+
+		public void Write(float value, in QuantizedRange range)
+		{
+			Write(range.ToIndex(value), range.Bits);
+		}
+	}
+
+	private struct BitReader
+	{
+		private readonly BigInteger value;
+
+		private int position;
+
+		public BitReader(BigInteger value)
+		{
+			this.value = value;
+			position = 0;
+		}
+
+		public int Read(int bits)
+		{
+			int result = (int)((value >> position) & ((1 << bits) - 1));
+			position += bits;
+			return result;
+		}
+
+		public bool ReadBool()
+		{
+			return Read(1) == 1;
+		}
+
+		public bool TryReadColor(out Color32 color)
+		{
+			//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0015: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0029: Unknown result type (might be due to invalid IL or missing references)
+			int num = Read(7);
+			color = (Color32)((num < CrosshairSettings.Palette.Length) ? CrosshairSettings.Palette[num] : default(Color32));
+			return num < CrosshairSettings.Palette.Length;
+		}
+
+		public bool TryRead(in QuantizedRange range, out float result)
+		{
+			int num = Read(range.Bits);
+			result = range.FromIndex(num);
+			return num <= range.MaxIndex;
+		}
+	}
+
+	public const string Prefix = "RUST";
+
+	private const string Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+	private const int GroupLength = 5;
+
+	private const int MaxCodeLength = 32;
+
+	private const int VersionBits = 4;
+
+	private const int ColorBits = 7;
+
+	private const int V1 = 1;
+
+	private const int V1Bits = 48;
+
+	private const int V2 = 2;
+
+	private const int V2Bits = 73;
+
+	public static string Encode(in CrosshairSettings settings)
+	{
+		//IL_00b3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f7: Unknown result type (might be due to invalid IL or missing references)
+		CrosshairSettings crosshairSettings = settings.Quantized();
+		BitWriter bitWriter = default(BitWriter);
+		bitWriter.Write(2, 4);
+		bitWriter.Write(crosshairSettings.DynamicVisibility);
+		bitWriter.Write(crosshairSettings.DynamicSpacing);
+		bitWriter.Write(crosshairSettings.DynamicSpacingScale, in CrosshairSettings.DynamicSpacingScaleRange);
+		bitWriter.Write((int)crosshairSettings.Style, 3);
+		bitWriter.Write((int)crosshairSettings.DotShape, 2);
+		bitWriter.Write(crosshairSettings.LineThickness, in CrosshairSettings.LineThicknessRange);
+		bitWriter.Write(crosshairSettings.LineLength, in CrosshairSettings.LineLengthRange);
+		bitWriter.Write(crosshairSettings.LineGap, in CrosshairSettings.LineGapRange);
+		bitWriter.Write(crosshairSettings.DotSize, in CrosshairSettings.DotSizeRange);
+		bitWriter.Write(CrosshairSettings.PaletteIndex(crosshairSettings.Color), 7);
+		bitWriter.Write(crosshairSettings.Opacity, in CrosshairSettings.OpacityRange);
+		bitWriter.Write(crosshairSettings.Outline);
+		bitWriter.Write(crosshairSettings.OutlineThickness, in CrosshairSettings.OutlineThicknessRange);
+		bitWriter.Write(CrosshairSettings.PaletteIndex(crosshairSettings.OutlineColor), 7);
+		bitWriter.Write(crosshairSettings.OutlineOpacity, in CrosshairSettings.OpacityRange);
+		return Format(bitWriter.Value);
+	}
+
+	public static bool TryDecode(string code, out CrosshairSettings settings)
+	{
+		settings = default(CrosshairSettings);
+		if (!TryParse(code, out var value))
+		{
+			return false;
+		}
+		switch ((int)(value & 15))
+		{
+		case 1:
+			settings = CrosshairSettings.FromV1(ReadV1(value), 1f);
+			return true;
+		case 2:
+			return TryReadV2(value, out settings);
+		default:
+			return false;
+		}
+	}
+
+	private static CrosshairSettingsV1 ReadV1(BigInteger value)
+	{
+		BitReader reader = new BitReader(value & ((BigInteger.One << 48) - 1));
+		reader.Read(4);
+		CrosshairSettingsV1 result = default(CrosshairSettingsV1);
+		result.DynamicVisibility = reader.ReadBool();
+		result.DynamicSpacing = reader.ReadBool();
+		result.Style = Mathf.Clamp(reader.Read(2), 0, 2);
+		result.Color = reader.Read(3);
+		result.Outline = reader.ReadBool();
+		result.OutlineColor = reader.Read(3);
+		result.DotSize = ReadV1Float(ref reader, 9, 0f, 5f, 500);
+		result.Length = ReadV1Float(ref reader, 8, 1f, 20f, 190);
+		result.Width = ReadV1Float(ref reader, 7, 1f, 8f, 70);
+		result.Spacing = ReadV1Float(ref reader, 9, 0f, 3.5f, 350);
+		return result;
+	}
+
+	private static float ReadV1Float(ref BitReader reader, int bits, float min, float max, int steps)
+	{
+		return Mathf.Clamp(Mathf.Round((min + (float)reader.Read(bits) / (float)steps * (max - min)) * 100f) / 100f, min, max);
+	}
+
+	private static bool TryReadV2(BigInteger value, out CrosshairSettings settings)
+	{
+		settings = default(CrosshairSettings);
+		if (value >> 73 != BigInteger.Zero)
+		{
+			return false;
+		}
+		BitReader bitReader = new BitReader(value);
+		bitReader.Read(4);
+		settings.DynamicVisibility = bitReader.ReadBool();
+		settings.DynamicSpacing = bitReader.ReadBool();
+		bool num = bitReader.TryRead(in CrosshairSettings.DynamicSpacingScaleRange, out settings.DynamicSpacingScale);
+		int num2 = bitReader.Read(3);
+		bool num3 = num && num2 <= 5;
+		settings.Style = (CrosshairStyle)num2;
+		settings.DotShape = (CrosshairDotShape)bitReader.Read(2);
+		bool num4 = num3 & bitReader.TryRead(in CrosshairSettings.LineThicknessRange, out settings.LineThickness) & bitReader.TryRead(in CrosshairSettings.LineLengthRange, out settings.LineLength) & bitReader.TryRead(in CrosshairSettings.LineGapRange, out settings.LineGap) & bitReader.TryRead(in CrosshairSettings.DotSizeRange, out settings.DotSize) & bitReader.TryReadColor(out settings.Color) & bitReader.TryRead(in CrosshairSettings.OpacityRange, out settings.Opacity);
+		settings.Outline = bitReader.ReadBool();
+		return num4 & bitReader.TryRead(in CrosshairSettings.OutlineThicknessRange, out settings.OutlineThickness) & bitReader.TryReadColor(out settings.OutlineColor) & bitReader.TryRead(in CrosshairSettings.OpacityRange, out settings.OutlineOpacity);
+	}
+
+	private static string Format(BigInteger value)
+	{
+		StringBuilder stringBuilder = new StringBuilder();
+		while (value > BigInteger.Zero)
+		{
+			value = BigInteger.DivRem(value, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".Length, out var remainder);
+			stringBuilder.Insert(0, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[(int)remainder]);
+		}
+		StringBuilder stringBuilder2 = new StringBuilder("RUST");
+		for (int i = 0; i < stringBuilder.Length; i += 5)
+		{
+			stringBuilder2.Append('-');
+			stringBuilder2.Append(stringBuilder.ToString(i, Mathf.Min(5, stringBuilder.Length - i)));
+		}
+		return stringBuilder2.ToString();
+	}
+
+	private static bool TryParse(string code, out BigInteger value)
+	{
+		value = BigInteger.Zero;
+		if (string.IsNullOrWhiteSpace(code))
+		{
+			return false;
+		}
+		code = code.Trim();
+		if (code.StartsWith("RUST", StringComparison.OrdinalIgnoreCase))
+		{
+			code = code.Substring("RUST".Length);
+		}
+		int num = 0;
+		string text = code;
+		foreach (char c in text)
+		{
+			if (c != '-' && !char.IsWhiteSpace(c))
+			{
+				int num2 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".IndexOf(c);
+				if (num2 < 0 || ++num > 32)
+				{
+					return false;
+				}
+				value = value * "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".Length + num2;
+			}
+		}
+		return num > 0;
+	}
+}
+
+
+using System.Numerics;
+
+private struct BitWriter
+{
+	public BigInteger Value;
+
+	private int position;
+
+	public void Write(int value, int bits)
+	{
+		Value |= new BigInteger(value & ((1 << bits) - 1)) << position;
+		position += bits;
+	}
+
+	public void Write(bool value)
+	{
+		Write(value ? 1 : 0, 1);
+	}
+
+	public void Write(float value, in QuantizedRange range)
+	{
+		Write(range.ToIndex(value), range.Bits);
+	}
+}
+
+
+using System.Numerics;
+using UnityEngine;
+
+private struct BitReader
+{
+	private readonly BigInteger value;
+
+	private int position;
+
+	public BitReader(BigInteger value)
+	{
+		this.value = value;
+		position = 0;
+	}
+
+	public int Read(int bits)
+	{
+		int result = (int)((value >> position) & ((1 << bits) - 1));
+		position += bits;
+		return result;
+	}
+
+	public bool ReadBool()
+	{
+		return Read(1) == 1;
+	}
+
+	public bool TryReadColor(out Color32 color)
+	{
+		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
+		int num = Read(7);
+		color = (Color32)((num < CrosshairSettings.Palette.Length) ? CrosshairSettings.Palette[num] : default(Color32));
+		return num < CrosshairSettings.Palette.Length;
+	}
+
+	public bool TryRead(in QuantizedRange range, out float result)
+	{
+		int num = Read(range.Bits);
+		result = range.FromIndex(num);
+		return num <= range.MaxIndex;
+	}
+}
+
+
+using UnityEngine;
+using UnityEngine.UI;
+
+public class CrosshairGraphic : MaskableGraphic
+{
+	private const int ExtentStep = 16;
+
+	private static readonly int FillColorId = Shader.PropertyToID("_FillColor");
+
+	private static readonly int OutlineColorId = Shader.PropertyToID("_OutlineColor");
+
+	private static readonly int ArmsId = Shader.PropertyToID("_Arms");
+
+	private static readonly int LinesId = Shader.PropertyToID("_Lines");
+
+	private static readonly int ShapeId = Shader.PropertyToID("_Shape");
+
+	private static readonly int OutlineId = Shader.PropertyToID("_Outline");
+
+	private static readonly int ArmFadeId = Shader.PropertyToID("_ArmFade");
+
+	private static readonly int ShadowId = Shader.PropertyToID("_Shadow");
+
+	private Material crosshairMaterial;
+
+	private CrosshairShape shape;
+
+	private bool pixelSnap = true;
+
+	private float spread;
+
+	private float animationScale = 1f;
+
+	private bool propertiesDirty = true;
+
+	private bool oddCentre;
+
+	private int requiredExtent;
+
+	private int builtExtent;
+
+	private bool builtOddCentre;
+
+	private float builtScreenHeight;
+
+	private Vector3 builtPosition;
+
+	private Vector3 builtScale;
+
+	public override Material defaultMaterial
+	{
+		get
+		{
+			//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+			//IL_001e: Unknown result type (might be due to invalid IL or missing references)
+			//IL_002b: Expected O, but got Unknown
+			if ((Object)(object)crosshairMaterial == (Object)null)
+			{
+				crosshairMaterial = new Material(Shader.Find("UI/Crosshair"))
+				{
+					hideFlags = (HideFlags)52
+				};
+			}
+			return crosshairMaterial;
+		}
+	}
+
+	public bool PixelSnap
+	{
+		get
+		{
+			return pixelSnap;
+		}
+		set
+		{
+			if (pixelSnap != value)
+			{
+				pixelSnap = value;
+				propertiesDirty = true;
+			}
+		}
+	}
+
+	public float Spread
+	{
+		get
+		{
+			return spread;
+		}
+		set
+		{
+			if (spread != value)
+			{
+				spread = value;
+				propertiesDirty = true;
+			}
+		}
+	}
+
+	public float AnimationScale
+	{
+		get
+		{
+			return animationScale;
+		}
+		set
+		{
+			if (animationScale != value)
+			{
+				animationScale = value;
+				propertiesDirty = true;
+			}
+		}
+	}
+
+	public void SetShape(in CrosshairShape value)
+	{
+		if (!shape.Equals(value))
+		{
+			shape = value;
+			propertiesDirty = true;
+		}
+	}
+
+	protected override void OnEnable()
+	{
+		((MaskableGraphic)this).OnEnable();
+		propertiesDirty = true;
+		UpdateProperties();
+	}
+
+	protected override void OnDestroy()
+	{
+		((Graphic)this).OnDestroy();
+		if (!((Object)(object)crosshairMaterial == (Object)null))
+		{
+			if (Application.isPlaying)
+			{
+				Object.Destroy((Object)(object)crosshairMaterial);
+			}
+			else
+			{
+				Object.DestroyImmediate((Object)(object)crosshairMaterial);
+			}
+		}
+	}
+
+	private void LateUpdate()
+	{
+		UpdateProperties();
+	}
+
+	private void UpdateProperties()
+	{
+		//IL_0058: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0070: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0076: Unknown result type (might be due to invalid IL or missing references)
+		float screenHeight = GetScreenHeight();
+		if (screenHeight != builtScreenHeight)
+		{
+			propertiesDirty = true;
+		}
+		if (propertiesDirty)
+		{
+			propertiesDirty = false;
+			ApplyMaterialProperties(screenHeight);
+		}
+		if (requiredExtent > builtExtent || oddCentre != builtOddCentre || screenHeight != builtScreenHeight || ((Component)this).transform.position != builtPosition || ((Component)this).transform.lossyScale != builtScale)
+		{
+			((Graphic)this).SetVerticesDirty();
+		}
+	}
+
+	private void ApplyMaterialProperties(float screenHeight)
+	{
+		//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00df: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_012c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0131: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0158: Unknown result type (might be due to invalid IL or missing references)
+		//IL_015d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_017a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019f: Unknown result type (might be due to invalid IL or missing references)
+		CrosshairMetrics metrics = CrosshairLayout.Measure(in shape, screenHeight, spread, animationScale, pixelSnap);
+		oddCentre = metrics.OddCentre;
+		requiredExtent = Mathf.CeilToInt((metrics.Reach + 2f) / 16f) * 16;
+		Vector4 arms = new Vector4((float)(shape.ArmRight ? 1 : 0), (float)(shape.ArmLeft ? 1 : 0), (float)(shape.ArmTop ? 1 : 0), (float)(shape.ArmBottom ? 1 : 0));
+		Vector4 lines = new Vector4(metrics.Thickness, metrics.Length, metrics.Gap, 0f);
+		Vector4 shapeFlags = new Vector4(metrics.Dot * 0.5f, (float)shape.DotShape, (float)(shape.Ring ? 1 : 0), (float)(shape.Rotate45 ? 1 : 0));
+		Vector4 armFade = new Vector4(shape.ArmFade, shape.ArmFadeCurve, 0f, 0f);
+		Vector4 shadow = new Vector4(metrics.ShadowOffset.x, metrics.ShadowOffset.y, metrics.ShadowSoftness, shape.ShadowOpacity);
+		SetProperties(((Graphic)this).material);
+		Material materialForRendering = ((Graphic)this).materialForRendering;
+		if ((Object)(object)materialForRendering != (Object)(object)((Graphic)this).material)
+		{
+			SetProperties(materialForRendering);
+		}
+		void SetProperties(Material target)
+		{
+			//IL_000c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0022: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0033: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0044: Unknown result type (might be due to invalid IL or missing references)
+			//IL_0055: Unknown result type (might be due to invalid IL or missing references)
+			//IL_007c: Unknown result type (might be due to invalid IL or missing references)
+			//IL_008d: Unknown result type (might be due to invalid IL or missing references)
+			target.SetColor(FillColorId, shape.FillColor);
+			target.SetColor(OutlineColorId, shape.OutlineColor);
+			target.SetVector(ArmsId, arms);
+			target.SetVector(LinesId, lines);
+			target.SetVector(ShapeId, shapeFlags);
+			target.SetFloat(OutlineId, metrics.Outline);
+			target.SetVector(ArmFadeId, armFade);
+			target.SetVector(ShadowId, shadow);
+		}
+	}
+
+	private float GetScreenHeight()
+	{
+		//IL_002e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
+		Canvas val = (((Object)(object)((Graphic)this).canvas != (Object)null) ? ((Graphic)this).canvas.rootCanvas : null);
+		if (!((Object)(object)val != (Object)null))
+		{
+			return Screen.height;
+		}
+		Rect pixelRect = val.pixelRect;
+		return ((Rect)(ref pixelRect)).height;
+	}
+
+	protected override void OnPopulateMesh(VertexHelper vh)
+	{
+		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0042: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+		//IL_006a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0085: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0093: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_009c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00a6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ab: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00b9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00be: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00d5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00da: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00df: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e9: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ee: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00fe: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0104: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0110: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0123: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0137: Unknown result type (might be due to invalid IL or missing references)
+		//IL_013e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0143: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0163: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0164: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0166: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0167: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_016e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0173: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0178: Unknown result type (might be due to invalid IL or missing references)
+		//IL_017e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0188: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0196: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01a0: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01a3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01a5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ad: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01b5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ba: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01bf: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01c4: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01cc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01d1: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01dc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01de: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01e6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ed: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01f2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01f7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01fc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0203: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0208: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0213: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0215: Unknown result type (might be due to invalid IL or missing references)
+		//IL_021c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0223: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0228: Unknown result type (might be due to invalid IL or missing references)
+		//IL_022d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0232: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0238: Unknown result type (might be due to invalid IL or missing references)
+		//IL_023d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0248: Unknown result type (might be due to invalid IL or missing references)
+		//IL_024a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0251: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0259: Unknown result type (might be due to invalid IL or missing references)
+		//IL_025e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0263: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0268: Unknown result type (might be due to invalid IL or missing references)
+		//IL_026f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0274: Unknown result type (might be due to invalid IL or missing references)
+		vh.Clear();
+		builtExtent = requiredExtent;
+		builtOddCentre = oddCentre;
+		builtScreenHeight = GetScreenHeight();
+		builtPosition = ((Component)this).transform.position;
+		builtScale = ((Component)this).transform.lossyScale;
+		if (!((Object)(object)((Graphic)this).canvas == (Object)null) && builtExtent > 0)
+		{
+			Camera obj = (((int)((Graphic)this).canvas.renderMode == 0) ? null : ((Graphic)this).canvas.worldCamera);
+			Rect rect = ((Graphic)this).rectTransform.rect;
+			Vector2 center = ((Rect)(ref rect)).center;
+			Vector2 val = RectTransformUtility.WorldToScreenPoint(obj, ((Transform)((Graphic)this).rectTransform).TransformPoint(Vector2.op_Implicit(center)));
+			Vector2 val2 = RectTransformUtility.WorldToScreenPoint(obj, ((Transform)((Graphic)this).rectTransform).TransformPoint(Vector2.op_Implicit(center + Vector2.right)));
+			Vector2 val3 = RectTransformUtility.WorldToScreenPoint(obj, ((Transform)((Graphic)this).rectTransform).TransformPoint(Vector2.op_Implicit(center + Vector2.up)));
+			Vector2 val4 = default(Vector2);
+			((Vector2)(ref val4))..ctor(val2.x - val.x, val3.y - val.y);
+			if (!(Mathf.Abs(val4.x) < 0.0001f) && !(Mathf.Abs(val4.y) < 0.0001f))
+			{
+				Vector2 val5 = CrosshairLayout.SnapCentre(val, builtOddCentre);
+				float num = (float)builtExtent + (builtOddCentre ? 0.5f : 0f);
+				Vector2 val6 = center + (val5 - val) / val4;
+				Vector2 val7 = default(Vector2);
+				((Vector2)(ref val7))..ctor(num / val4.x, num / val4.y);
+				Color32 val8 = Color32.op_Implicit(((Graphic)this).color);
+				vh.AddVert(Vector2.op_Implicit(val6 + new Vector2(0f - val7.x, 0f - val7.y)), val8, Vector4.op_Implicit(new Vector2(0f - num, 0f - num)));
+				vh.AddVert(Vector2.op_Implicit(val6 + new Vector2(0f - val7.x, val7.y)), val8, Vector4.op_Implicit(new Vector2(0f - num, num)));
+				vh.AddVert(Vector2.op_Implicit(val6 + new Vector2(val7.x, val7.y)), val8, Vector4.op_Implicit(new Vector2(num, num)));
+				vh.AddVert(Vector2.op_Implicit(val6 + new Vector2(val7.x, 0f - val7.y)), val8, Vector4.op_Implicit(new Vector2(num, 0f - num)));
+				vh.AddTriangle(0, 1, 2);
+				vh.AddTriangle(2, 3, 0);
+			}
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public struct CrosshairHitAnimation
+{
+	private const float HitDuration = 0.05f;
+
+	private const float KillDuration = 0.15f;
+
+	private const float HitStartGrowth = 1.5f;
+
+	private const float KillStartGrowth = 3f;
+
+	private const float KillScale = 1.5f;
+
+	private const float FadeOutDuration = 0.1f;
+
+	private const float EndGrowth = 1.5f;
+
+	private const float SpreadPerGrowth = 33.941124f;
+
+	private float startTime;
+
+	private bool kill;
+
+	private bool playing;
+
+	public void Play(Crosshair.HitKind kind, float time)
+	{
+		kill = kind == Crosshair.HitKind.Kill;
+		startTime = time;
+		playing = true;
+	}
+
+	public bool Evaluate(float time, out float alpha, out float spread, out float scale)
+	{
+		float growth;
+		bool result = Evaluate(time, out alpha, out growth);
+		spread = (growth - 1f) * 33.941124f;
+		scale = (kill ? 1.5f : 1f);
+		return result;
+	}
+
+	private bool Evaluate(float time, out float alpha, out float growth)
+	{
+		alpha = 0f;
+		growth = 1.5f;
+		if (!playing)
+		{
+			return false;
+		}
+		float num = (kill ? 0.15f : 0.05f);
+		float num2 = (kill ? 3f : 1.5f);
+		float num3 = time - startTime;
+		if (num3 < num)
+		{
+			growth = Mathf.Lerp(num2, 1f, alpha = Mathf.Clamp01(num3 / num));
+		}
+		else if (num3 < num * 2f)
+		{
+			alpha = 1f;
+			growth = 1f;
+		}
+		else
+		{
+			if (!(num3 < num * 2f + 0.1f))
+			{
+				playing = false;
+				return false;
+			}
+			float num4 = (num3 - num * 2f) / 0.1f;
+			alpha = 1f - num4;
+			growth = Mathf.Lerp(1f, 1.5f, num4);
+		}
+		return true;
+	}
+}
+
+
+using UnityEngine;
+
+public struct CrosshairMetrics
+{
+	public float Thickness;
+
+	public float Length;
+
+	public float Gap;
+
+	public float Dot;
+
+	public float Outline;
+
+	public bool OddCentre;
+
+	public Vector2 ShadowOffset;
+
+	public float ShadowSoftness;
+
+	public float Reach;
+}
+
+
+using UnityEngine;
+
+public static class CrosshairLayout
+{
+	public const float ReferenceScreenHeight = 1080f;
+
+	public static CrosshairMetrics Measure(in CrosshairShape shape, float screenHeight, float spread, float animationScale, bool pixelSnap)
+	{
+		//IL_015e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0164: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0169: Unknown result type (might be due to invalid IL or missing references)
+		//IL_019c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ac: Unknown result type (might be due to invalid IL or missing references)
+		float num = screenHeight / 1080f * animationScale;
+		CrosshairMetrics crosshairMetrics = default(CrosshairMetrics);
+		crosshairMetrics.Thickness = shape.LineThickness * num;
+		crosshairMetrics.Length = shape.LineLength * num;
+		crosshairMetrics.Gap = (shape.LineGap + spread) * num;
+		crosshairMetrics.Dot = shape.DotSize * num;
+		crosshairMetrics.Outline = shape.Outline * num;
+		CrosshairMetrics result = crosshairMetrics;
+		if (pixelSnap)
+		{
+			result.Thickness = Mathf.Max(1f, RoundHalfUp(result.Thickness));
+			result.Length = Mathf.Max(1f, RoundHalfUp(result.Length));
+			result.Gap = RoundHalfUp(result.Gap);
+			result.Dot = SnapDot(result.Dot, shape.HasLines, result.Thickness);
+			result.Outline = ((shape.Outline > 0f) ? Mathf.Max(1f, RoundHalfUp(result.Outline)) : 0f);
+		}
+		float num2 = (shape.HasLines ? result.Thickness : result.Dot);
+		result.OddCentre = pixelSnap && Mathf.RoundToInt(num2) % 2 == 1;
+		if (result.OddCentre)
+		{
+			result.Gap += 0.5f;
+		}
+		result.ShadowOffset = shape.ShadowOffset * num;
+		result.ShadowSoftness = Mathf.Max(shape.ShadowSoftness * num, 0.01f);
+		float num3 = ((shape.ShadowOpacity > 0f) ? (Mathf.Max(Mathf.Abs(result.ShadowOffset.x), Mathf.Abs(result.ShadowOffset.y)) + result.ShadowSoftness * 3f) : 0f);
+		result.Reach = Mathf.Max(Mathf.Abs(result.Gap) + result.Length, result.Dot * 0.5f * Mathf.Sqrt(2f)) + result.Thickness + Mathf.Max(result.Outline, num3);
+		return result;
+	}
+
+	public static Vector2 SnapCentre(Vector2 centre, bool oddCentre)
+	{
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0041: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0003: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		if (!oddCentre)
+		{
+			return new Vector2(RoundHalfUp(centre.x), RoundHalfUp(centre.y));
+		}
+		return new Vector2(Mathf.Floor(centre.x) + 0.5f, Mathf.Floor(centre.y) + 0.5f);
+	}
+
+	public static float RoundHalfUp(float value)
+	{
+		return Mathf.Floor(value + 0.5f);
+	}
+
+	private static float SnapDot(float size, bool hasLines, float thickness)
+	{
+		if (size <= 0f)
+		{
+			return 0f;
+		}
+		float num = Mathf.Max(1f, RoundHalfUp(size));
+		if (hasLines && (Mathf.RoundToInt(num) - Mathf.RoundToInt(thickness)) % 2 != 0)
+		{
+			num += ((size >= num || num <= 1f) ? 1f : (-1f));
+		}
+		return num;
+	}
+}
+
+
+public enum CrosshairStyle
+{
+	Cross,
+	Dot,
+	TShape,
+	X,
+	Circle,
+	CircleCross
+}
+
+
+public enum CrosshairDotShape
+{
+	Circle,
+	Square,
+	Triangle,
+	TriangleDown
+}
+
+
+using UnityEngine;
+
+public struct CrosshairSettings
+{
+	public const CrosshairStyle MaxStyle = CrosshairStyle.CircleCross;
+
+	public const CrosshairDotShape MaxDotShape = CrosshairDotShape.TriangleDown;
+
+	public static readonly QuantizedRange DynamicSpacingScaleRange = new QuantizedRange(0f, 1.875f, 0.125f, 4);
+
+	public static readonly QuantizedRange LineThicknessRange = new QuantizedRange(0.25f, 32f, 0.25f, 7);
+
+	public static readonly QuantizedRange LineLengthRange = new QuantizedRange(0.25f, 32f, 0.25f, 7);
+
+	public static readonly QuantizedRange LineGapRange = new QuantizedRange(-16f, 50f, 0.25f, 9);
+
+	public static readonly QuantizedRange DotSizeRange = new QuantizedRange(0f, 15f, 0.25f, 6);
+
+	public static readonly QuantizedRange OpacityRange = new QuantizedRange(0f, 1f, 0.05f, 5);
+
+	public static readonly QuantizedRange OutlineThicknessRange = new QuantizedRange(0.25f, 4f, 0.25f, 4);
+
+	public bool DynamicVisibility;
+
+	public bool DynamicSpacing;
+
+	public float DynamicSpacingScale;
+
+	public CrosshairStyle Style;
+
+	public CrosshairDotShape DotShape;
+
+	public float LineThickness;
+
+	public float LineLength;
+
+	public float LineGap;
+
+	public float DotSize;
+
+	public Color32 Color;
+
+	public float Opacity;
+
+	public bool Outline;
+
+	public float OutlineThickness;
+
+	public Color32 OutlineColor;
+
+	public float OutlineOpacity;
+
+	public static readonly Color32[] Palette = (Color32[])(object)new Color32[72]
+	{
+		Hex(16777215),
+		Hex(65280),
+		Hex(255),
+		Hex(16711680),
+		Hex(16771844),
+		Hex(16711935),
+		Hex(65535),
+		Hex(0),
+		Hex(0),
+		Hex(7566195),
+		Hex(12566463),
+		Hex(16777215),
+		Hex(3350804),
+		Hex(6701353),
+		Hex(16745779),
+		Hex(16757375),
+		Hex(3353876),
+		Hex(6707753),
+		Hex(16766515),
+		Hex(16770431),
+		Hex(2962196),
+		Hex(5924393),
+		Hex(14090035),
+		Hex(15138687),
+		Hex(2175764),
+		Hex(4285993),
+		Hex(8781619),
+		Hex(11796351),
+		Hex(1323796),
+		Hex(2713129),
+		Hex(3407667),
+		Hex(8454015),
+		Hex(1323809),
+		Hex(2713153),
+		Hex(3407749),
+		Hex(8388530),
+		Hex(1323821),
+		Hex(2713178),
+		Hex(3407830),
+		Hex(8388581),
+		Hex(1322291),
+		Hex(2710118),
+		Hex(3397375),
+		Hex(8381951),
+		Hex(1319219),
+		Hex(2703718),
+		Hex(3376639),
+		Hex(8368895),
+		Hex(1315891),
+		Hex(2697574),
+		Hex(3355647),
+		Hex(8421375),
+		Hex(2167859),
+		Hex(4270438),
+		Hex(8729599),
+		Hex(11763711),
+		Hex(2954291),
+		Hex(5908838),
+		Hex(14038015),
+		Hex(15106047),
+		Hex(3347501),
+		Hex(6695258),
+		Hex(16724950),
+		Hex(16744421),
+		Hex(3347489),
+		Hex(6695233),
+		Hex(16724869),
+		Hex(16744370),
+		Hex(3347476),
+		Hex(6695209),
+		Hex(16724787),
+		Hex(16744319)
+	};
+
+	private const float V1VisibleLineFraction = 0.8125f;
+
+	private const float V1DotDiameterPerUnit = 1.96875f;
+
+	private const float V1ArmCentre = 8.5f;
+
+	private const float V1OutlineDistance = 0.5f;
+
+	private const float V1PixelsPerUnitAt1080p = 1.5f;
+
+	public static readonly Color32[] V1FillPalette = (Color32[])(object)new Color32[8]
+	{
+		Color32.op_Implicit(Color.white),
+		Color32.op_Implicit(Color.green),
+		Color32.op_Implicit(Color.blue),
+		Color32.op_Implicit(Color.red),
+		Color32.op_Implicit(Color.yellow),
+		Color32.op_Implicit(Color.magenta),
+		Color32.op_Implicit(Color.cyan),
+		Color32.op_Implicit(Color.black)
+	};
+
+	public static readonly Color32[] V1OutlinePalette = (Color32[])(object)new Color32[8]
+	{
+		Color32.op_Implicit(Color.black),
+		Color32.op_Implicit(Color.green),
+		Color32.op_Implicit(Color.blue),
+		Color32.op_Implicit(Color.red),
+		Color32.op_Implicit(Color.yellow),
+		Color32.op_Implicit(Color.magenta),
+		Color32.op_Implicit(Color.cyan),
+		Color32.op_Implicit(Color.white)
+	};
+
+	public static CrosshairSettings Default => FromV1(CrosshairSettingsV1.Default, 1f);
+
+	public bool HasTopArm
+	{
+		get
+		{
+			CrosshairStyle style = Style;
+			return style == CrosshairStyle.Cross || style == CrosshairStyle.X || style == CrosshairStyle.CircleCross;
+		}
+	}
+
+	public bool HasSideArms
+	{
+		get
+		{
+			CrosshairStyle style = Style;
+			return style == CrosshairStyle.Cross || style == CrosshairStyle.TShape || style == CrosshairStyle.X || style == CrosshairStyle.CircleCross;
+		}
+	}
+
+	public bool HasRing
+	{
+		get
+		{
+			CrosshairStyle style = Style;
+			return style == CrosshairStyle.Circle || style == CrosshairStyle.CircleCross;
+		}
+	}
+
+	public CrosshairSettings Quantized()
+	{
+		//IL_00a5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00aa: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00af: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ea: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00ef: Unknown result type (might be due to invalid IL or missing references)
+		CrosshairSettings result = this;
+		result.DynamicSpacingScale = DynamicSpacingScaleRange.Snap(DynamicSpacingScale);
+		result.Style = (CrosshairStyle)Mathf.Clamp((int)Style, 0, 5);
+		result.DotShape = (CrosshairDotShape)Mathf.Clamp((int)DotShape, 0, 3);
+		result.LineThickness = LineThicknessRange.Snap(LineThickness);
+		result.LineLength = LineLengthRange.Snap(LineLength);
+		result.LineGap = LineGapRange.Snap(LineGap);
+		result.DotSize = DotSizeRange.Snap(DotSize);
+		result.Color = QuantizeColor(Color);
+		result.Opacity = OpacityRange.Snap(Opacity);
+		result.OutlineThickness = OutlineThicknessRange.Snap(OutlineThickness);
+		result.OutlineColor = QuantizeColor(OutlineColor);
+		result.OutlineOpacity = OpacityRange.Snap(OutlineOpacity);
+		return result;
+	}
+
+	public static int PaletteIndex(Color32 color)
+	{
+		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
+		return NearestIndex(Palette, color);
+	}
+
+	public static int NearestIndex(Color32[] palette, Color32 color)
+	{
+		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
+		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0039: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
+		int result = 0;
+		int num = int.MaxValue;
+		for (int i = 0; i < palette.Length; i++)
+		{
+			Color32 val = palette[i];
+			int num2 = Sqr(val.r - color.r) + Sqr(val.g - color.g) + Sqr(val.b - color.b);
+			if (num2 < num)
+			{
+				result = i;
+				num = num2;
+			}
+		}
+		return result;
+		static int Sqr(int value)
+		{
+			return value * value;
+		}
+	}
+
+	public static Color32 QuantizeColor(Color32 color)
+	{
+		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		return Palette[PaletteIndex(color)];
+	}
+
+	public static string ColorToHex(Color32 color)
+	{
+		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+		return $"#{color.r:X2}{color.g:X2}{color.b:X2}";
+	}
+
+	public static bool TryParseColor(string text, out Color32 color)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0040: Unknown result type (might be due to invalid IL or missing references)
+		color = default(Color32);
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return false;
+		}
+		text = text.Trim();
+		Color val = default(Color);
+		if (!ColorUtility.TryParseHtmlString(text, ref val) && !ColorUtility.TryParseHtmlString("#" + text, ref val))
+		{
+			return false;
+		}
+		color = Color32.op_Implicit(val);
+		color.a = byte.MaxValue;
+		return true;
+	}
+
+	public static CrosshairSettings FromV1(in CrosshairSettingsV1 v1, float uiScale)
+	{
+		//IL_00c8: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00cd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0115: Unknown result type (might be due to invalid IL or missing references)
+		//IL_011a: Unknown result type (might be due to invalid IL or missing references)
+		CrosshairSettings crosshairSettings = default(CrosshairSettings);
+		crosshairSettings.DynamicVisibility = v1.DynamicVisibility;
+		crosshairSettings.DynamicSpacing = v1.DynamicSpacing;
+		crosshairSettings.DynamicSpacingScale = uiScale;
+		crosshairSettings.Style = (CrosshairStyle)Mathf.Clamp(v1.Style, 0, 2);
+		crosshairSettings.DotShape = CrosshairDotShape.Circle;
+		crosshairSettings.LineThickness = LineThicknessFromV1(v1.Width, uiScale);
+		crosshairSettings.LineLength = LineLengthFromV1(v1.Length, uiScale);
+		crosshairSettings.LineGap = LineGapFromV1(v1.DynamicSpacing ? 1f : V1SpacingToArmScale(v1.Spacing), v1.Length, uiScale);
+		crosshairSettings.DotSize = DotSizeFromV1(v1.DotSize, uiScale);
+		crosshairSettings.Color = V1FillPalette[Mathf.Clamp(v1.Color, 0, V1FillPalette.Length - 1)];
+		crosshairSettings.Opacity = 1f;
+		crosshairSettings.Outline = v1.Outline;
+		crosshairSettings.OutlineThickness = 0.75f * uiScale;
+		crosshairSettings.OutlineColor = V1OutlinePalette[Mathf.Clamp(v1.OutlineColor, 0, V1OutlinePalette.Length - 1)];
+		crosshairSettings.OutlineOpacity = 1f;
+		CrosshairSettings crosshairSettings2 = crosshairSettings;
+		return crosshairSettings2.Quantized();
+	}
+
+	public static float LineThicknessFromV1(float width, float uiScale)
+	{
+		return width * 0.8125f * 1.5f * uiScale;
+	}
+
+	public static float LineLengthFromV1(float length, float uiScale)
+	{
+		return length * 0.8125f * 1.5f * uiScale;
+	}
+
+	public static float DotSizeFromV1(float dotSize, float uiScale)
+	{
+		return dotSize * 1.96875f * 1.5f * uiScale;
+	}
+
+	public static float V1SpacingToArmScale(float spacing)
+	{
+		return spacing + 0.05f;
+	}
+
+	public static float LineGapFromV1(float armScale, float length, float uiScale)
+	{
+		return (8.5f * armScale - length * 0.8125f * 0.5f) * 1.5f * uiScale;
+	}
+
+	private static Color32 Hex(int rgb)
+	{
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		return new Color32((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb, byte.MaxValue);
+	}
+}
+
+
+public struct CrosshairSettingsV1
+{
+	public bool DynamicVisibility;
+
+	public bool DynamicSpacing;
+
+	public int Style;
+
+	public int Color;
+
+	public float DotSize;
+
+	public float Spacing;
+
+	public float Length;
+
+	public float Width;
+
+	public bool Outline;
+
+	public int OutlineColor;
+
+	public static CrosshairSettingsV1 Default
+	{
+		get
+		{
+			CrosshairSettingsV1 result = default(CrosshairSettingsV1);
+			result.DynamicVisibility = true;
+			result.DynamicSpacing = true;
+			result.Style = 0;
+			result.Color = 0;
+			result.DotSize = 1.7f;
+			result.Spacing = 1f;
+			result.Length = 7f;
+			result.Width = 2f;
+			result.Outline = false;
+			result.OutlineColor = 0;
+			return result;
+		}
+	}
+}
+
+
+using UnityEngine;
+
+public readonly struct QuantizedRange
+{
+	public readonly float Min;
+
+	public readonly float Max;
+
+	public readonly float Step;
+
+	public readonly int Bits;
+
+	public int MaxIndex => Mathf.RoundToInt((Max - Min) / Step);
+
+	public QuantizedRange(float min, float max, float step, int bits)
+	{
+		Min = min;
+		Max = max;
+		Step = step;
+		Bits = bits;
+	}
+
+	public int ToIndex(float value)
+	{
+		return Mathf.Clamp(Mathf.FloorToInt((value - Min) / Step + 0.5f), 0, MaxIndex);
+	}
+
+	public float FromIndex(int index)
+	{
+		return Mathf.Round((Min + (float)index * Step) * 10000f) / 10000f;
+	}
+
+	public float Snap(float value)
+	{
+		return FromIndex(ToIndex(value));
+	}
+}
+
+
+using System;
+using UnityEngine;
+
+public struct CrosshairShape : IEquatable<CrosshairShape>
+{
+	public bool ArmRight;
+
+	public bool ArmLeft;
+
+	public bool ArmTop;
+
+	public bool ArmBottom;
+
+	public bool Rotate45;
+
+	public bool Ring;
+
+	public CrosshairDotShape DotShape;
+
+	public float DotSize;
+
+	public float LineThickness;
+
+	public float LineLength;
+
+	public float LineGap;
+
+	public Color FillColor;
+
+	public float Outline;
+
+	public Color OutlineColor;
+
+	public float ArmFade;
+
+	public float ArmFadeCurve;
+
+	public Vector2 ShadowOffset;
+
+	public float ShadowSoftness;
+
+	public float ShadowOpacity;
+
+	public bool HasLines
+	{
+		get
+		{
+			if (!ArmRight && !ArmLeft && !ArmTop && !ArmBottom)
+			{
+				return Ring;
+			}
+			return true;
+		}
+	}
+
+	public bool Equals(CrosshairShape other)
+	{
+		//IL_00bc: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00c2: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00dd: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00e3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_010c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0112: Unknown result type (might be due to invalid IL or missing references)
+		if (ArmRight == other.ArmRight && ArmLeft == other.ArmLeft && ArmTop == other.ArmTop && ArmBottom == other.ArmBottom && Rotate45 == other.Rotate45 && Ring == other.Ring && DotShape == other.DotShape && DotSize == other.DotSize && LineThickness == other.LineThickness && LineLength == other.LineLength && LineGap == other.LineGap && FillColor == other.FillColor && Outline == other.Outline && OutlineColor == other.OutlineColor && ArmFade == other.ArmFade && ArmFadeCurve == other.ArmFadeCurve && ShadowOffset == other.ShadowOffset && ShadowSoftness == other.ShadowSoftness)
+		{
+			return ShadowOpacity == other.ShadowOpacity;
+		}
+		return false;
+	}
+
+	public override bool Equals(object obj)
+	{
+		if (obj is CrosshairShape other)
+		{
+			return Equals(other);
+		}
+		return false;
+	}
+
+	public override int GetHashCode()
+	{
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		return HashCode.Combine<float, float, float, float, Color, float, int>(DotSize, LineThickness, LineLength, LineGap, FillColor, Outline, (int)DotShape);
+	}
+
+	public static CrosshairShape From(in CrosshairSettings settings)
+	{
+		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f6: Unknown result type (might be due to invalid IL or missing references)
+		//IL_00f7: Unknown result type (might be due to invalid IL or missing references)
+		//IL_011a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_011b: Unknown result type (might be due to invalid IL or missing references)
+		Color fillColor = Color32.op_Implicit(settings.Color);
+		fillColor.a = settings.Opacity;
+		Color outlineColor = Color32.op_Implicit(settings.OutlineColor);
+		outlineColor.a = settings.OutlineOpacity;
+		CrosshairShape result = default(CrosshairShape);
+		result.ArmRight = settings.HasSideArms;
+		result.ArmLeft = settings.HasSideArms;
+		result.ArmTop = settings.HasTopArm;
+		result.ArmBottom = settings.HasSideArms;
+		result.Rotate45 = settings.Style == CrosshairStyle.X;
+		result.Ring = settings.HasRing;
+		result.DotShape = settings.DotShape;
+		result.DotSize = settings.DotSize;
+		result.LineThickness = settings.LineThickness;
+		result.LineLength = settings.LineLength;
+		result.LineGap = settings.LineGap;
+		result.FillColor = fillColor;
+		result.Outline = (settings.Outline ? settings.OutlineThickness : 0f);
+		result.OutlineColor = outlineColor;
+		return result;
+	}
 }
 
 
@@ -1985,6 +3401,72 @@ public abstract class ItemContainerSource : MonoBehaviour
 }
 
 
+using System;
+using Rust;
+using UnityEngine;
+
+[CreateAssetMenu(menuName = "Rust/UI/Death Screen Style")]
+public class DeathScreenStyle : ScriptableObject
+{
+	[Serializable]
+	public struct DamageDisplay
+	{
+		public DamageType ForType;
+
+		public string Display;
+
+		public Sprite DamageSprite;
+	}
+
+	[Serializable]
+	public struct GenericStat
+	{
+		public string statKey;
+
+		public Sprite statSprite;
+
+		public Phrase displayPhrase;
+	}
+
+	public DamageDisplay[] DamageDisplays;
+
+	public GenericStat[] ResourceStats;
+
+	public GenericStat[] MiscStats;
+
+	public Texture2D StreamerModeAvatar;
+}
+
+
+using System;
+using Rust;
+using UnityEngine;
+
+[Serializable]
+public struct DamageDisplay
+{
+	public DamageType ForType;
+
+	public string Display;
+
+	public Sprite DamageSprite;
+}
+
+
+using System;
+using UnityEngine;
+
+[Serializable]
+public struct GenericStat
+{
+	public string statKey;
+
+	public Sprite statSprite;
+
+	public Phrase displayPhrase;
+}
+
+
 using Rust.UI;
 using UnityEngine.UI;
 
@@ -2006,8 +3488,6 @@ using UnityEngine;
 
 public class DemoPlaybackUI : SingletonComponent<DemoPlaybackUI>
 {
-	private const float ToolkitSortingOrder = 100f;
-
 	public Canvas canvas;
 
 	public GameObject Root;
@@ -3190,15 +4670,40 @@ public class UIFireworkStar : EventTrigger
 }
 
 
-using System;
+public static class FriendPicker
+{
+	public enum Purpose
+	{
+		Assign,
+		Authorize,
+		TeamInvite,
+		WantedPoster
+	}
+
+	public const int MaxPlayersPerAuthorize = 100;
+}
+
+
+public enum Purpose
+{
+	Assign,
+	Authorize,
+	TeamInvite,
+	WantedPoster
+}
+
+
+public abstract class KeyCodeEntry : UIDialog
+{
+}
+
+
 using UnityEngine;
 using UnityEngine.UI;
 
-public class KeyCodeEntry : UIDialog
+public class KeyCodeEntryUGui : KeyCodeEntry
 {
 	public Text textDisplay;
-
-	public Action onClosed;
 
 	public Text typeDisplay;
 
@@ -3253,14 +4758,16 @@ public static class PanelsGameHooks
 	public const string BuildScreensFolder = "panels/screens";
 
 	public const string BuildFontsFolder = "panels/fonts";
+
+	public const string ShadersFolder = "Panels/Shaders";
+
+	public const string BuildShadersFolder = "panels/shaders";
 }
 
 
-using Development.Attributes;
 using UnityEngine;
 
 [DefaultExecutionOrder(-100)]
-[ResetStaticFields]
 public class PanelsGameHost : MonoBehaviour
 {
 }
@@ -3280,20 +4787,6 @@ public class PanelsScreenLifetime : MonoBehaviour
 
 using UnityEngine;
 
-public class PanelsShaders : ScriptableObject
-{
-	public Shader box;
-
-	public Shader quad;
-
-	public Shader text;
-
-	public Shader gammaCopy;
-}
-
-
-using UnityEngine;
-
 [DefaultExecutionOrder(-99)]
 public class PanelsWorldHost : MonoBehaviour
 {
@@ -3304,6 +4797,63 @@ using UnityEngine;
 
 public class PanelsWorldPanel : MonoBehaviour
 {
+	public float drawDistance = 20f;
+
+	public float releaseDistance = 40f;
+}
+
+
+using UnityEngine;
+
+[ExecuteAlways]
+public class PanelsWorldText : MonoBehaviour, IClientComponent
+{
+	public enum PrintedScreen
+	{
+		Text,
+		SkullTrophyName,
+		HuntingTrophyName,
+		OrnateFrameText,
+		WantedPosterName,
+		BalloonText
+	}
+
+	public PrintedScreen screen;
+
+	public bool decal;
+
+	public bool isLocalized;
+
+	[ShowIf("isLocalized", true)]
+	public Phrase phrase;
+
+	[ShowIf("isLocalized", false)]
+	[TextArea]
+	public string text = "";
+
+	[ShowIf("decal", false)]
+	public Color colour = Color.white;
+
+	public string style = "";
+
+	public float pixelsPerMetre = 400f;
+
+	public float textureScale = 5f;
+
+	public float drawDistance = 20f;
+
+	public float releaseDistance = 40f;
+}
+
+
+public enum PrintedScreen
+{
+	Text,
+	SkullTrophyName,
+	HuntingTrophyName,
+	OrnateFrameText,
+	WantedPosterName,
+	BalloonText
 }
 
 
@@ -3552,6 +5102,8 @@ public class SculptingDialogue : UIDialog
 
 	public RustButton baseplateViewButton;
 
+	public RustText brushHardnessLabel;
+
 	public SculptMeshPaintController sculptMeshPaintController;
 
 	[Header("Layout")]
@@ -3645,12 +5197,20 @@ public class TattooStencils : FacepunchBehaviour
 }
 
 
+public abstract class TechTreeDialog : UIDialog
+{
+	public const float nodeSize = 128f;
+
+	public const float gridSize = 64f;
+}
+
+
 using Rust.UI;
 using Rust.UI.MainMenu;
 using UnityEngine;
 using UnityEngine.UI;
 
-public class TechTreeDialog : UIDialog, IInventoryChanged
+public class TechTreeDialogUGui : TechTreeDialog, IInventoryChanged
 {
 	private const string techTreeLevelPrefKey = "techTreeLevel";
 
@@ -3669,10 +5229,6 @@ public class TechTreeDialog : UIDialog, IInventoryChanged
 	public RectTransform contents;
 
 	public TechTreeSelectedNodeUI selectedNodeUI;
-
-	public const float nodeSize = 128f;
-
-	public const float gridSize = 64f;
 
 	public GameObjectRef unlockEffect;
 
@@ -3813,7 +5369,7 @@ public class TechTreeSelectedNodeUI : FacepunchBehaviour
 
 	public GameObject unlockPathButton;
 
-	public TechTreeDialog dialog;
+	public TechTreeDialogUGui dialog;
 
 	public Color ColorAfford;
 
@@ -4455,6 +6011,11 @@ public abstract class Graph : MonoBehaviour
 }
 
 
+public static class HitMarker
+{
+}
+
+
 using Rust.UI;
 using UnityEngine;
 using UnityEngine.UI;
@@ -4697,11 +6258,6 @@ public class GameTipUGui : SingletonComponent<GameTipUGui>
 	public RustText text;
 
 	public Theme[] themes;
-
-	protected override void Awake()
-	{
-		((SingletonComponent)this).Awake();
-	}
 }
 
 
@@ -6739,6 +8295,8 @@ using UnityEngine;
 
 public class UIHUD : SingletonComponent<UIHUD>, IUIScreen
 {
+	public UIChatUGui chatPanel;
+
 	public HudElement Hunger;
 
 	public HudElement Thirst;
@@ -6757,17 +8315,15 @@ public class UIHUD : SingletonComponent<UIHUD>, IUIScreen
 
 	public RectTransform vitalsRect;
 
-	public CanvasGroup healthCanvasGroup;
-
-	public RustIcon VehicleHealthIcon;
-
-	public UIChatUGui chatPanel;
-
 	public RectTransform noticesRect;
+
+	public CanvasGroup healthCanvasGroup;
 
 	public UICompass CompassWidget;
 
 	public GameObject KeyboardCaptureMode;
+
+	public RustIcon VehicleHealthIcon;
 }
 
 
@@ -6992,8 +8548,6 @@ public class BackpackInventoryPanel : MonoBehaviour
 {
 	private ItemIcon icon;
 
-	private PanelsItemSlot panelsSlot;
-
 	public GameObject[] ShowWhenSelected;
 
 	public GameObject[] HideWhenSelected;
@@ -7146,16 +8700,8 @@ public class CraftingNotice : MonoBehaviour
 }
 
 
-using UnityEngine;
-using UnityEngine.UI;
-
-public class CraftingQueue : SingletonComponent<CraftingQueue>
+public static class CraftingQueue
 {
-	public GameObject queueContainer;
-
-	public GameObject queueItemPrefab;
-
-	private ScrollRect scrollRect;
 }
 
 
@@ -7179,6 +8725,19 @@ public class CraftingQueueIcon : MonoBehaviour
 	public RustText timeLeftText;
 
 	public RustText craftingCountText;
+}
+
+
+using UnityEngine;
+using UnityEngine.UI;
+
+public class CraftingQueueUGui : SingletonComponent<CraftingQueueUGui>
+{
+	public GameObject queueContainer;
+
+	public GameObject queueItemPrefab;
+
+	private ScrollRect scrollRect;
 }
 
 
@@ -8707,11 +10266,16 @@ public class MeleeWeaponInformationPanel : ItemInformationPanel
 }
 
 
+public static class NoticeArea
+{
+}
+
+
 using System.Collections.Generic;
 using ProtoBuf;
 using UnityEngine;
 
-public class NoticeArea : SingletonComponent<NoticeArea>
+public class NoticeAreaUGui : SingletonComponent<NoticeAreaUGui>
 {
 	public Canvas canvas;
 
@@ -9075,6 +10639,12 @@ public class OvenLootPanel : MonoBehaviour
 	public GameObject Contents;
 
 	public GameObject[] ElectricDisableRoots = (GameObject[])(object)new GameObject[0];
+
+	[Tooltip("Composters only: fills towards the next fertilizer")]
+	public RectTransform FertilizerProgressFill;
+
+	[Tooltip("Composters only: how many fertilizer the composting items have earned but not made yet")]
+	public Text FertilizerPendingText;
 }
 
 
@@ -9494,9 +11064,27 @@ public class UIContacts : SingletonComponent<UIContacts>
 }
 
 
+public static class UICrafting
+{
+	public static bool isOpen
+	{
+		get
+		{
+			return UICraftingUGui.isOpen;
+		}
+		set
+		{
+			UICraftingUGui.isOpen = value;
+		}
+	}
+
+	public static float LastOpened => UICraftingUGui.LastOpened;
+}
+
+
 using UnityEngine;
 
-public class UICrafting : SingletonComponent<UICrafting>
+public class UICraftingUGui : SingletonComponent<UICraftingUGui>
 {
 	public GameObject skinViewerPrefab;
 
@@ -9997,7 +11585,7 @@ public static class ItemSearchUtils
 			select y;
 	}
 
-	public static bool IsValidSearchResult(string search, ItemDefinition target, bool checkItemIsValid)
+	public static bool IsValidSearchResult(string search, ItemDefinition target, bool checkItemIsValid, bool searchesDescriptions = true)
 	{
 		if (checkItemIsValid && (!((Object)(object)target.isRedirectOf != (Object)null) || target.redirectVendingBehaviour != ItemDefinition.RedirectVendingBehaviour.ListAsUniqueItem) && target.Hidden())
 		{
@@ -10008,7 +11596,7 @@ public static class ItemSearchUtils
 			return false;
 		}
 		string translated = target.displayDescription.translated;
-		bool flag = !string.IsNullOrEmpty(translated);
+		bool flag = searchesDescriptions && !string.IsNullOrEmpty(translated);
 		if (!StringEx.Contains(target.shortname, search, CompareOptions.IgnoreCase) && !StringEx.Contains(target.displayName.translated, search, CompareOptions.IgnoreCase) && (!flag || !StringEx.Contains(translated, search, CompareOptions.IgnoreCase)) && CultureInfo.CurrentCulture.CompareInfo.IndexOf(target.displayName.translated, search, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) < 0)
 		{
 			if (flag)
@@ -10429,27 +12017,12 @@ public class LookAtFarmableAnimal : MonoBehaviour
 }
 
 
-using System;
 using Rust.UI;
 using UnityEngine;
 using UnityEngine.UI;
 
 public class LookAtIOEnt : MonoBehaviour
 {
-	[Serializable]
-	public struct HandleSet
-	{
-		public IOEntity.IOType ForIO;
-
-		public GameObjectRef handlePrefab;
-
-		public GameObjectRef handleOccupiedPrefab;
-
-		public GameObjectRef selectedHandlePrefab;
-
-		public GameObjectRef pluggedHandlePrefab;
-	}
-
 	public RustText objectTitle;
 
 	public RectTransform slotToolTip;
@@ -10501,8 +12074,6 @@ public class LookAtIOEnt : MonoBehaviour
 	[Space]
 	public CanvasGroup group;
 
-	public HandleSet[] handleSets;
-
 	public RectTransform clearNotification;
 
 	public CanvasGroup wireInfoGroup;
@@ -10524,23 +12095,6 @@ public class LookAtIOEnt : MonoBehaviour
 	public Texture IndustrialSprite;
 
 	public GameObject IndustrialIcon;
-}
-
-
-using System;
-
-[Serializable]
-public struct HandleSet
-{
-	public IOEntity.IOType ForIO;
-
-	public GameObjectRef handlePrefab;
-
-	public GameObjectRef handleOccupiedPrefab;
-
-	public GameObjectRef selectedHandlePrefab;
-
-	public GameObjectRef pluggedHandlePrefab;
 }
 
 
@@ -10681,15 +12235,22 @@ public class LookatHealthUGui : MonoBehaviour
 }
 
 
+public static class LookatTooltip
+{
+	public static bool Enabled = true;
+
+	[ClientVar(Saved = true, Help = "Changes the interaction crosshair visuals (0 = default, 1 = no texts, 2 = no texts and no icon)")]
+	public static int crosshairMode = 0;
+}
+
+
 using System;
 using Rust.UI;
 using UnityEngine;
 using UnityEngine.UI;
 
-public class LookatTooltip : MonoBehaviour
+public class LookatTooltipUGui : MonoBehaviour
 {
-	public static bool Enabled = true;
-
 	[NonSerialized]
 	public BaseEntity currentlyLookingAt;
 
@@ -10712,9 +12273,6 @@ public class LookatTooltip : MonoBehaviour
 	public CanvasGroup infoGroup;
 
 	public CanvasGroup minimiseGroup;
-
-	[ClientVar(Saved = true, Help = "Changes the interaction crosshair visuals (0 = default, 1 = no texts, 2 = no texts and no icon)")]
-	public static int crosshairMode = 0;
 }
 
 
@@ -11656,7 +13214,7 @@ public class ServerBrowserList : ServerBrowserListBase, VirtualScroll.IDataSourc
 
 	public QueryType queryType;
 
-	public static string VersionTag = "v" + 2637;
+	public static string VersionTag = "v" + 2638;
 
 	public ServerKeyvalues[] keyValues = new ServerKeyvalues[0];
 
@@ -12726,24 +14284,8 @@ public class UI_SearchBar : MonoBehaviour
 }
 
 
-using Rust.UI;
-using UnityEngine;
-
-public class MissionsHUD : SingletonComponent<MissionsHUD>
+public static class MissionsHUD
 {
-	public SoundDefinition listComplete;
-
-	public SoundDefinition itemComplete;
-
-	public SoundDefinition popup;
-
-	public Canvas Canvas;
-
-	public RustText titleText;
-
-	public GameObject timerObject;
-
-	public RustText timerText;
 }
 
 
@@ -12785,6 +14327,27 @@ public class MissionsHUDToDo : BaseMonoBehaviour
 }
 
 
+using Rust.UI;
+using UnityEngine;
+
+public class MissionsHUDUGui : SingletonComponent<MissionsHUDUGui>
+{
+	public SoundDefinition listComplete;
+
+	public SoundDefinition itemComplete;
+
+	public SoundDefinition popup;
+
+	public Canvas Canvas;
+
+	public RustText titleText;
+
+	public GameObject timerObject;
+
+	public RustText timerText;
+}
+
+
 public static class NPCConversationPhrases
 {
 	public static readonly Phrase MissionObjectiveOptional = new Phrase("mission_objective_optional_prefix", "Optional:");
@@ -12818,6 +14381,9 @@ public class ObjectRotation : MonoBehaviour
 	public Transform panTransform;
 
 	public bool DuckToLockToYaw;
+
+	[Tooltip("Off where Alt already means something else to the tool being used, like sculpting's carve/add swap")]
+	public bool AltLeftDragOrbits = true;
 
 	public Vector2 zoomClamp = new Vector2(10f, 90f);
 }
@@ -13667,9 +15233,14 @@ public class PieShape : Graphic
 }
 
 
+public static class PingManager
+{
+}
+
+
 using UnityEngine;
 
-public class PingManager : ListComponent<PingManager>
+public class PingManagerUGui : ListComponent<PingManagerUGui>
 {
 	public GameObjectRef PingWidgetRef;
 
@@ -15644,12 +17215,17 @@ public class TooltipContainer_Emoji : TooltipContainer
 }
 
 
+public static class TutorialHelpPopup
+{
+}
+
+
 using Rust.UI;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.Video;
 
-public class TutorialHelpPopup : ListComponent<TutorialHelpPopup>
+public class TutorialHelpPopupUGui : ListComponent<TutorialHelpPopupUGui>
 {
 	public RustText HelpText;
 
@@ -15923,16 +17499,8 @@ public class UICameraOverlayUGui : SingletonComponent<UICameraOverlayUGui>
 
 	protected override void Awake()
 	{
-		if (!StartOnPanels())
-		{
-			((SingletonComponent)this).Awake();
-			Hide();
-		}
-	}
-
-	private bool StartOnPanels()
-	{
-		return false;
+		((SingletonComponent)this).Awake();
+		Hide();
 	}
 
 	public void Show()
@@ -15976,11 +17544,16 @@ public class UICameraOverlayUGui : SingletonComponent<UICameraOverlayUGui>
 }
 
 
+public static class UIConversationScreen
+{
+}
+
+
 using Rust.UI;
 using UnityEngine;
 using UnityEngine.UI;
 
-public class UIConversationScreen : SingletonComponent<UIConversationScreen>, IUIScreen
+public class UIConversationScreenUGui : SingletonComponent<UIConversationScreenUGui>, IUIScreen
 {
 	public RectTransform layoutGroupRectTransform;
 
@@ -16026,12 +17599,17 @@ public class UIConversationScreen : SingletonComponent<UIConversationScreen>, IU
 }
 
 
+public static class UIDeathScreen
+{
+}
+
+
 using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
-public class UIDeathScreen : SingletonComponent<UIDeathScreen>, IUIScreen, IGameUIDisconnectCallback
+public class UIDeathScreenUGui : SingletonComponent<UIDeathScreenUGui>, IUIScreen, IGameUIDisconnectCallback
 {
 	[Serializable]
 	public struct RespawnColourScheme
@@ -16130,6 +17708,8 @@ public class UIDialogueChoice : MonoBehaviour
 
 
 using System;
+using System.Collections.Generic;
+using Facepunch;
 using UnityEngine;
 using UnityEngine.Events;
 
@@ -16158,6 +17738,38 @@ public class UIEscapeCapture : ListComponent<UIEscapeCapture>
 			{
 				ListComponent<UIEscapeCapture>.InstanceList.Add(this);
 			}
+		}
+	}
+
+	public override void Clear()
+	{
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		PooledList<UIEscapeCapture> val = Pool.Get<PooledList<UIEscapeCapture>>();
+		try
+		{
+			Enumerator<UIEscapeCapture> enumerator = ListComponent<UIEscapeCapture>.InstanceList.GetEnumerator();
+			try
+			{
+				while (enumerator.MoveNext())
+				{
+					UIEscapeCapture current = enumerator.Current;
+					if ((Object)(object)current != (Object)(object)this)
+					{
+						((List<UIEscapeCapture>)(object)val).Add(current);
+					}
+				}
+			}
+			finally
+			{
+				((IDisposable)enumerator/*cast due to .constrained prefix*/).Dispose();
+			}
+			ListComponent<UIEscapeCapture>.InstanceList.Clear();
+			ListComponent<UIEscapeCapture>.InstanceList.AddRange((List<UIEscapeCapture>)(object)val);
+		}
+		finally
+		{
+			((IDisposable)val)?.Dispose();
 		}
 	}
 
@@ -16701,9 +18313,14 @@ public interface IUIScreen
 }
 
 
+public static class UISleepingScreen
+{
+}
+
+
 using UnityEngine;
 
-public class UISleepingScreen : SingletonComponent<UISleepingScreen>, IUIScreen
+public class UISleepingScreenUGui : SingletonComponent<UISleepingScreenUGui>, IUIScreen
 {
 	protected Canvas canvas;
 
@@ -16711,25 +18328,11 @@ public class UISleepingScreen : SingletonComponent<UISleepingScreen>, IUIScreen
 
 	private bool visible;
 
-	private void AwakeUGui()
-	{
-		canvasGroup = ((Component)this).GetComponent<CanvasGroup>();
-		canvas = ((Component)this).GetComponent<Canvas>();
-	}
-
-	private void SetVisibleUGui(bool b)
-	{
-		if ((Object)(object)canvas != (Object)null)
-		{
-			((Behaviour)canvas).enabled = b;
-		}
-		canvasGroup.alpha = (visible ? 1f : 0f);
-	}
-
 	protected override void Awake()
 	{
 		((SingletonComponent)this).Awake();
-		AwakeUGui();
+		canvasGroup = ((Component)this).GetComponent<CanvasGroup>();
+		canvas = ((Component)this).GetComponent<Canvas>();
 		visible = true;
 	}
 
@@ -16738,7 +18341,11 @@ public class UISleepingScreen : SingletonComponent<UISleepingScreen>, IUIScreen
 		if (visible != b)
 		{
 			visible = b;
-			SetVisibleUGui(b);
+			if ((Object)(object)canvas != (Object)null)
+			{
+				((Behaviour)canvas).enabled = b;
+			}
+			canvasGroup.alpha = (visible ? 1f : 0f);
 		}
 	}
 }
@@ -17114,79 +18721,11 @@ public interface IVitalNotice
 }
 
 
-using UnityEngine;
-
-public class VitalInfoUpgradeIcons : FacepunchBehaviour, IClientComponent
-{
-	[Tooltip("Size of each upgrade icon in pixels.")]
-	public Vector2 iconSize = new Vector2(20f, 20f);
-
-	[Tooltip("Maximum number of upgrade icons per row.")]
-	public int maxIconsPerRow = 5;
-
-	[Tooltip("The RectTransform of the vital panel to resize. If null, uses parent.")]
-	public RectTransform vitalPanel;
-}
-
-
-using TMPro;
-using UnityEngine;
-using UnityEngine.UI;
-
-public class VitalNote : MonoBehaviour, IClientComponent, IVitalNotice
-{
-	public enum Vital
-	{
-		Comfort,
-		Radiation,
-		Poison,
-		Cold,
-		Bleeding,
-		Hot,
-		Oxygen,
-		Wet,
-		Hygiene,
-		Starving,
-		Dehydration,
-		Custom
-	}
-
-	public Vital VitalType;
-
-	public FloatConditions showIf;
-
-	public TextMeshProUGUI titleText;
-
-	public TextMeshProUGUI valueText;
-
-	public Image backgroundImage;
-
-	public Image iconImage;
-}
-
-
-public enum Vital
-{
-	Comfort,
-	Radiation,
-	Poison,
-	Cold,
-	Bleeding,
-	Hot,
-	Oxygen,
-	Wet,
-	Hygiene,
-	Starving,
-	Dehydration,
-	Custom
-}
-
-
 using Rust.UI;
 using UnityEngine;
 using UnityEngine.UI;
 
-public class VitalNoteInfo : MonoBehaviour, IClientComponent, IVitalNotice
+public class VitalInfo : MonoBehaviour, IClientComponent, IVitalNotice
 {
 	public enum Vital
 	{
@@ -17254,6 +18793,74 @@ public enum Vital
 	RaidEnabled,
 	RentDue,
 	CombatZone
+}
+
+
+using UnityEngine;
+
+public class VitalInfoUpgradeIcons : FacepunchBehaviour, IClientComponent
+{
+	[Tooltip("Size of each upgrade icon in pixels.")]
+	public Vector2 iconSize = new Vector2(20f, 20f);
+
+	[Tooltip("Maximum number of upgrade icons per row.")]
+	public int maxIconsPerRow = 5;
+
+	[Tooltip("The RectTransform of the vital panel to resize. If null, uses parent.")]
+	public RectTransform vitalPanel;
+}
+
+
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+public class VitalNote : MonoBehaviour, IClientComponent, IVitalNotice
+{
+	public enum Vital
+	{
+		Comfort,
+		Radiation,
+		Poison,
+		Cold,
+		Bleeding,
+		Hot,
+		Oxygen,
+		Wet,
+		Hygiene,
+		Starving,
+		Dehydration,
+		Custom
+	}
+
+	public Vital VitalType;
+
+	public FloatConditions showIf;
+
+	public TextMeshProUGUI titleText;
+
+	public TextMeshProUGUI valueText;
+
+	public Image backgroundImage;
+
+	public Image iconImage;
+}
+
+
+public enum Vital
+{
+	Comfort,
+	Radiation,
+	Poison,
+	Cold,
+	Bleeding,
+	Hot,
+	Oxygen,
+	Wet,
+	Hygiene,
+	Starving,
+	Dehydration,
+	Custom
 }
 
 
@@ -21731,7 +23338,7 @@ public static class DamageUtil
 			{
 				BaseEntity baseEntity3 = list2[j];
 				HitInfo info = list[j];
-				if (!ignoreAttackingPlayer || !((Object)(object)attackingPlayer != (Object)null) || !baseEntity3.EqualNetID((BaseNetworkable)attackingPlayer))
+				if (!baseEntity3.IsDestroyed && (!ignoreAttackingPlayer || !((Object)(object)attackingPlayer != (Object)null) || !baseEntity3.EqualNetID((BaseNetworkable)attackingPlayer)))
 				{
 					baseEntity3.OnAttacked(info);
 				}
@@ -34537,1986 +36144,6 @@ public struct ViewModelDrawEvent : IEquatable<ViewModelDrawEvent>
 	{
 		return ((((((((((((((((Object)(object)viewModelRenderer != (Object)null) ? ((object)viewModelRenderer).GetHashCode() : 0) * 397) ^ (((Object)(object)renderer != (Object)null) ? ((object)renderer).GetHashCode() : 0)) * 397) ^ skipDepthPrePass.GetHashCode()) * 397) ^ (((Object)(object)material != (Object)null) ? ((object)material).GetHashCode() : 0)) * 397) ^ subMesh) * 397) ^ pass) * 397) ^ needsFilteredRefraction.GetHashCode()) * 397) ^ forceMotionVectors.GetHashCode();
 	}
-}
-
-
-using System.Collections.Generic;
-using UnityEngine;
-
-public class ViewModelRenderer : MonoBehaviour, IPrefabPreProcess
-{
-	public List<Texture2D> cachedTextureRefs = new List<Texture2D>();
-
-	public List<ViewModelDrawEvent> opaqueEvents = new List<ViewModelDrawEvent>();
-
-	public List<ViewModelDrawEvent> transparentEvents = new List<ViewModelDrawEvent>();
-
-	[Tooltip("Set by Cache when an EffectParent moves this into world space: the main camera draws it, so the viewmodel pass only adds its motion vectors")]
-	public bool worldSpaceEffect;
-
-	public Matrix4x4 prevModelMatrix;
-
-	private Renderer viewModelRenderer;
-
-	void IPrefabPreProcess.PreProcess(IPrefabProcessor preProcess, GameObject rootObj, string name, bool serverside, bool clientside, bool bundling)
-	{
-	}
-}
-
-
-using UnityEngine;
-
-public class ViewmodelAspectOffset : MonoBehaviour
-{
-	public Vector3 OffsetAmount = Vector3.zero;
-
-	[Tooltip("What aspect ratio should we start moving the viewmodel? 16:9 = 1.7, 21:9 = 2.3")]
-	public float aspectCutoff = 2f;
-}
-
-
-public class ViewmodelAttachment : EntityComponent<BaseEntity>, IClientComponent, IViewModeChanged, IViewModelUpdated
-{
-	public enum AttachmentType
-	{
-		None,
-		Scope8x,
-		SmallScope,
-		BurstModule,
-		ExtendedMags,
-		Flashlight,
-		Holosight,
-		LaserSight,
-		MuzzleBoost,
-		MuzzleBrake,
-		RedDotSight,
-		Silencer
-	}
-
-	public GameObjectRef modelObject;
-
-	public string targetBone;
-
-	public bool hideViewModelIronSights;
-
-	public AttachmentType attachmentType;
-}
-
-
-public enum AttachmentType
-{
-	None,
-	Scope8x,
-	SmallScope,
-	BurstModule,
-	ExtendedMags,
-	Flashlight,
-	Holosight,
-	LaserSight,
-	MuzzleBoost,
-	MuzzleBrake,
-	RedDotSight,
-	Silencer
-}
-
-
-using System;
-using UnityEngine;
-
-public class ViewmodelAttachmentOverride : MonoBehaviour
-{
-	[Serializable]
-	public struct Override
-	{
-		public Transform TargetRoot;
-
-		public ViewmodelAttachment.AttachmentType ForAttachment;
-
-		public GameObjectRef ForAttachmentObject;
-	}
-
-	public Override[] Overrides;
-}
-
-
-using System;
-using UnityEngine;
-
-[Serializable]
-public struct Override
-{
-	public Transform TargetRoot;
-
-	public ViewmodelAttachment.AttachmentType ForAttachment;
-
-	public GameObjectRef ForAttachmentObject;
-}
-
-
-using UnityEngine;
-
-public class ViewmodelBob : MonoBehaviour
-{
-	public float bobSpeedWalk = 9f;
-
-	public float bobSpeedRun = 13f;
-
-	public float bobAmountWalk = 0.005f;
-
-	public float bobAmountRun = 0.02f;
-
-	public float leftOffsetRun = 0.04f;
-}
-
-
-using UnityEngine;
-
-public class ViewmodelCameraAnimation : FacepunchBehaviour
-{
-	public Transform CameraModifyBone;
-
-	public bool ShouldSuppressLeftHandScreenShake;
-
-	public float FadeInTime;
-
-	public Vector3 PositionOffset;
-
-	public Vector3 RotationOffset;
-
-	public Animator CameraAnimator;
-}
-
-
-using UnityEngine;
-
-public class ViewmodelCameraAnimationSync : StateMachineBehaviour
-{
-}
-
-
-using System;
-using Facepunch;
-using UnityEngine;
-
-public class ViewmodelClothing : MonoBehaviour
-{
-	[Flags]
-	public enum SkinArea
-	{
-		Arms = 1,
-		Hands = 2
-	}
-
-	public enum Slot
-	{
-		Under,
-		Over
-	}
-
-	public SkeletonSkin[] SkeletonSkins;
-
-	public bool DisableHandsEntirely;
-
-	[Header("Conditional Logic")]
-	public bool isConditional;
-
-	[Tooltip("This is the slot the clothing will fit into. Over clothing will use MaxSkins when on top of under clothing.")]
-	public Slot ClothingSlot;
-
-	[Tooltip("A mask to allow multiple over clothing on the same model, but affecting different areas.")]
-	public SkinArea AreasCovered = SkinArea.Arms | SkinArea.Hands;
-
-	[Tooltip("Max Skins are the skins displayed if clothing is on top.")]
-	public SkeletonSkin[] MaxSkin;
-}
-
-
-using System;
-
-[Flags]
-public enum SkinArea
-{
-	Arms = 1,
-	Hands = 2
-}
-
-
-public enum Slot
-{
-	Under,
-	Over
-}
-
-
-using System;
-using System.Collections.Generic;
-using Facepunch;
-using UnityEngine;
-
-[RequireComponent(typeof(ViewmodelClothing))]
-public class ViewmodelClothingRandomiser : MonoBehaviour
-{
-	[Serializable]
-	public struct SkinCollection
-	{
-		public SkeletonSkin[] skins;
-	}
-
-	[Serializable]
-	public struct SkinRandomizer
-	{
-		[Tooltip("One entry per group in the matching wearable randomizer, in the same order. If the lengths don't match, first person won't match third person.")]
-		public SkinCollection[] groups;
-	}
-
-	[Tooltip("One entry per set in the wearable prefab's randomParts, in the same order. Leave a set's groups empty if it doesn't affect the arms.")]
-	public SkinRandomizer[] randomSkins;
-
-	public IEnumerable<SkeletonSkin> AllSkins()
-	{
-		if (randomSkins == null)
-		{
-			yield break;
-		}
-		SkinRandomizer[] array = randomSkins;
-		for (int i = 0; i < array.Length; i++)
-		{
-			SkinRandomizer skinRandomizer = array[i];
-			if (skinRandomizer.groups == null)
-			{
-				continue;
-			}
-			SkinCollection[] groups = skinRandomizer.groups;
-			for (int j = 0; j < groups.Length; j++)
-			{
-				SkinCollection skinCollection = groups[j];
-				if (skinCollection.skins == null)
-				{
-					continue;
-				}
-				SkeletonSkin[] skins = skinCollection.skins;
-				foreach (SkeletonSkin val in skins)
-				{
-					if ((Object)(object)val != (Object)null)
-					{
-						yield return val;
-					}
-				}
-			}
-		}
-	}
-}
-
-
-using System;
-using Facepunch;
-
-[Serializable]
-public struct SkinCollection
-{
-	public SkeletonSkin[] skins;
-}
-
-
-using System;
-using UnityEngine;
-
-[Serializable]
-public struct SkinRandomizer
-{
-	[Tooltip("One entry per group in the matching wearable randomizer, in the same order. If the lengths don't match, first person won't match third person.")]
-	public SkinCollection[] groups;
-}
-
-
-public class ViewmodelEditor : SingletonComponent<ViewmodelEditor>
-{
-}
-
-
-using UnityEngine;
-
-public class ViewmodelIk : MonoBehaviour
-{
-}
-
-
-using UnityEngine;
-
-public class ViewmodelLower : MonoBehaviour
-{
-	public bool lowerOnSprint = true;
-
-	public bool lowerWhenCantAttack = true;
-
-	public bool forceLower;
-
-	public float lowerScale = 1f;
-
-	public void SetShouldLower(bool shouldLower)
-	{
-	}
-}
-
-
-using UnityEngine;
-
-public class ViewmodelMountedAnchor : MonoBehaviour
-{
-	public ViewmodelIk IkController;
-}
-
-
-using UnityEngine;
-
-public class ViewmodelPunch : MonoBehaviour
-{
-	public AnimationCurve punchScale;
-
-	public Vector3 punchDirection;
-
-	public float punchDuration = 0.1f;
-
-	public float punchMagnitude = 1f;
-}
-
-
-using UnityEngine;
-
-public class ViewmodelSway : MonoBehaviour
-{
-	public float positionalSwaySpeed = 1f;
-
-	public float positionalSwayAmount = 1f;
-
-	public float rotationSwaySpeed = 1f;
-
-	public float rotationSwayAmount = 1f;
-
-	public float rotateAmountTest = 20f;
-
-	public float maxRotateDegrees;
-}
-
-
-public enum flamethrowerState
-{
-	OFF,
-	PILOT_LIGHT,
-	FLAME_ON
-}
-
-
-using UnityEngine;
-
-public class flamethrowerFire : MonoBehaviour
-{
-	public ParticleSystem pilotLightFX;
-
-	public ParticleSystem[] flameFX;
-
-	public FlameJet jet;
-
-	public AudioSource oneShotSound;
-
-	public AudioSource loopSound;
-
-	public AudioClip pilotlightIdle;
-
-	public AudioClip flameLoop;
-
-	public AudioClip flameStart;
-
-	public flamethrowerState flameState;
-
-	private flamethrowerState previousflameState;
-
-	public void PilotLightOn()
-	{
-		pilotLightFX.enableEmission = true;
-		SetFlameStatus(status: false);
-	}
-
-	public void SetFlameStatus(bool status)
-	{
-		ParticleSystem[] array = flameFX;
-		for (int i = 0; i < array.Length; i++)
-		{
-			array[i].enableEmission = status;
-		}
-	}
-
-	public void ShutOff()
-	{
-		pilotLightFX.enableEmission = false;
-		SetFlameStatus(status: false);
-	}
-
-	public void FlameOn()
-	{
-		pilotLightFX.enableEmission = false;
-		SetFlameStatus(status: true);
-	}
-
-	private void Start()
-	{
-		previousflameState = (flameState = flamethrowerState.OFF);
-		ShutOff();
-	}
-
-	private void Update()
-	{
-		if (previousflameState != flameState)
-		{
-			switch (flameState)
-			{
-			case flamethrowerState.OFF:
-				ShutOff();
-				break;
-			case flamethrowerState.PILOT_LIGHT:
-				PilotLightOn();
-				break;
-			case flamethrowerState.FLAME_ON:
-				FlameOn();
-				break;
-			}
-			previousflameState = flameState;
-			jet.SetOn(flameState == flamethrowerState.FLAME_ON);
-		}
-	}
-}
-
-
-using System;
-using System.Collections;
-using UnityEngine;
-
-internal class UVTextureAnimator : MonoBehaviour
-{
-	public int Rows = 4;
-
-	public int Columns = 4;
-
-	public float Fps = 20f;
-
-	public int OffsetMat;
-
-	public bool IsLoop = true;
-
-	public float StartDelay;
-
-	private bool isInizialised;
-
-	private int index;
-
-	private int count;
-
-	private int allCount;
-
-	private float deltaFps;
-
-	private bool isVisible;
-
-	private bool isCorutineStarted;
-
-	private Renderer currentRenderer;
-
-	private Material instanceMaterial;
-
-	private void Start()
-	{
-		currentRenderer = ((Component)this).GetComponent<Renderer>();
-		InitDefaultVariables();
-		isInizialised = true;
-		isVisible = true;
-		Play();
-	}
-
-	private void InitDefaultVariables()
-	{
-		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00ea: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00fc: Unknown result type (might be due to invalid IL or missing references)
-		currentRenderer = ((Component)this).GetComponent<Renderer>();
-		if ((Object)(object)currentRenderer == (Object)null)
-		{
-			throw new Exception("UvTextureAnimator can't get renderer");
-		}
-		if (!currentRenderer.enabled)
-		{
-			currentRenderer.enabled = true;
-		}
-		allCount = 0;
-		deltaFps = 1f / Fps;
-		count = Rows * Columns;
-		index = Columns - 1;
-		Vector3 zero = Vector3.zero;
-		OffsetMat -= OffsetMat / count * count;
-		Vector2 val = default(Vector2);
-		((Vector2)(ref val))..ctor(1f / (float)Columns, 1f / (float)Rows);
-		if ((Object)(object)currentRenderer != (Object)null)
-		{
-			instanceMaterial = currentRenderer.material;
-			instanceMaterial.SetTextureScale("_MainTex", val);
-			instanceMaterial.SetTextureOffset("_MainTex", Vector2.op_Implicit(zero));
-		}
-	}
-
-	private void Play()
-	{
-		if (!isCorutineStarted)
-		{
-			if (StartDelay > 0.0001f)
-			{
-				((FacepunchBehaviour)SingletonComponent<InvokeHandler>.Instance).Invoke((Action)PlayDelay, StartDelay);
-			}
-			else
-			{
-				((MonoBehaviour)this).StartCoroutine(UpdateCorutine());
-			}
-			isCorutineStarted = true;
-		}
-	}
-
-	private void PlayDelay()
-	{
-		((MonoBehaviour)this).StartCoroutine(UpdateCorutine());
-	}
-
-	private void OnEnable()
-	{
-		if (isInizialised)
-		{
-			InitDefaultVariables();
-			isVisible = true;
-			Play();
-		}
-	}
-
-	private void OnDisable()
-	{
-		isCorutineStarted = false;
-		isVisible = false;
-		((MonoBehaviour)this).StopAllCoroutines();
-		((FacepunchBehaviour)SingletonComponent<InvokeHandler>.Instance).CancelInvoke((Action)PlayDelay);
-	}
-
-	private IEnumerator UpdateCorutine()
-	{
-		while (isVisible && (IsLoop || allCount != count))
-		{
-			UpdateCorutineFrame();
-			if (!IsLoop && allCount == count)
-			{
-				break;
-			}
-			yield return (object)new WaitForSeconds(deltaFps);
-		}
-		isCorutineStarted = false;
-		currentRenderer.enabled = false;
-	}
-
-	private void UpdateCorutineFrame()
-	{
-		//IL_008b: Unknown result type (might be due to invalid IL or missing references)
-		allCount++;
-		index++;
-		if (index >= count)
-		{
-			index = 0;
-		}
-		Vector2 val = default(Vector2);
-		((Vector2)(ref val))..ctor((float)index / (float)Columns - (float)(index / Columns), 1f - (float)(index / Columns) / (float)Rows);
-		if ((Object)(object)currentRenderer != (Object)null)
-		{
-			instanceMaterial.SetTextureOffset("_MainTex", val);
-		}
-	}
-
-	private void OnDestroy()
-	{
-		if ((Object)(object)instanceMaterial != (Object)null)
-		{
-			Object.Destroy((Object)(object)instanceMaterial);
-			instanceMaterial = null;
-		}
-	}
-}
-
-
-public class cui
-{
-	[ServerUserVar]
-	public static void cui_test(Arg args)
-	{
-		CommunityEntity.ServerInstance.ClientRPC(RpcTarget.Player("AddUI", args.Connection), "[\t\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"parent\": \"Overlay\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.RawImage\",\n\t\t\t\t\t\t\t\t\t\"imagetype\": \"Tiled\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"url\": \"https://files.facepunch.com/garry/2015/June/03/2015-06-03_12-19-17.jpg\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\": \"0 0\",\n\t\t\t\t\t\t\t\t\t\"anchormax\": \"1 1\"\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"NeedsCursor\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"name\": \"buttonText\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"text\":\"Do you want to press a button?\",\n\t\t\t\t\t\t\t\t\t\"fontSize\":32,\n\t\t\t\t\t\t\t\t\t\"align\": \"MiddleCenter\",\n\t\t\t\t\t\t\t\t},\n                                {\n                                    \"type\":\"Tooltip\",\n                                    \"text\": \"Here's the text component tooltip!\"\n                                },\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\": \"0 0.5\",\n\t\t\t\t\t\t\t\t\t\"anchormax\": \"1 0.9\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"Button88\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Button\",\n\t\t\t\t\t\t\t\t\t\"close\":\"TestPanel7766\",\n\t\t\t\t\t\t\t\t\t\"command\":\"cui.endtest\",\n\t\t\t\t\t\t\t\t\t\"color\": \"0.9 0.8 0.3 0.8\",\n\t\t\t\t\t\t\t\t\t\"imagetype\": \"Tiled\"\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\": \"0.3 0.15\",\n\t\t\t\t\t\t\t\t\t\"anchormax\": \"0.7 0.2\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"parent\": \"Button88\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"text\":\"YES\",\n\t\t\t\t\t\t\t\t\t\"fontSize\":20,\n\t\t\t\t\t\t\t\t\t\"align\": \"MiddleCenter\"\n\t\t\t\t\t\t\t\t},\n                                {\n                                    \"type\":\"Tooltip\",\n                                    \"text\": \"Press this to leave the test\",\n                                    \"position\": \"TopLeft\"\n                                }\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"ItemIcon\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Image\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"imagetype\": \"Simple\",\n\t\t\t\t\t\t\t\t\t\"itemid\": -151838493,\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.4 0.4\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.4 0.4\",\n\t\t\t\t\t\t\t\t\t\"offsetmin\": \"-32 -32\",\n\t\t\t\t\t\t\t\t\t\"offsetmax\": \"32 32\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"ItemIconSkinTest\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Image\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"imagetype\": \"Simple\",\n\t\t\t\t\t\t\t\t\t\"itemid\": -733625651,\n\t\t\t\t\t\t\t\t\t\"skinid\": 13035\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.6 0.6\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.6 0.6\",\n\t\t\t\t\t\t\t\t\t\"offsetmin\": \"-32 -32\",\n\t\t\t\t\t\t\t\t\t\"offsetmax\": \"32 32\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"UpdateLabelTest\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"text\":\"This should go away once you update!\",\n\t\t\t\t\t\t\t\t\t\"font\":\"DroidSansMono.ttf\",\n\t\t\t\t\t\t\t\t\t\"fontSize\":32,\n\t\t\t\t\t\t\t\t\t\"align\": \"MiddleRight\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.4 0.4\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.6 0.6\",\n\n\t\t\t\t\t\t\t\t},\n                                {\n                                    \"type\":\"Tooltip\",\n                                    \"text\": \"This is pretty dope, it also supports emoji!\\nThis is an apple: :apple:\",\n                                    \"tooltipType\": \"AlwaysOnTopEmoji\"\n                                }\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"SteamAvatar\",\n\t\t\t\t\t\t\t\"parent\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.RawImage\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"steamid\": \"76561197960279927\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.8 0.8\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.8 0.8\",\n\t\t\t\t\t\t\t\t\t\"offsetmin\": \"-32 -32\",\n\t\t\t\t\t\t\t\t\t\"offsetmax\": \"32 32\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"DontParentThisToAnything\",\n\t\t\t\t\t\t\t\"parent\": \"/ExampleRoot\",\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.RawImage\",\n\t\t\t\t\t\t\t\t\t\"color\": \"1.0 1.0 1.0 1.0\",\n\t\t\t\t\t\t\t\t\t\"steamid\": \"76561197960279927\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"RectTransform\",\n\t\t\t\t\t\t\t\t\t\"anchormin\":\"0.8 0.8\",\n\t\t\t\t\t\t\t\t\t\"anchormax\":\"0.8 0.8\",\n\t\t\t\t\t\t\t\t\t\"offsetmin\": \"-32 -32\",\n\t\t\t\t\t\t\t\t\t\"offsetmax\": \"32 32\"\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\n\t\t\t\t\t]\n\t\t\t\t\t");
-	}
-
-	[ServerUserVar]
-	public static void cui_test_update(Arg args)
-	{
-		CommunityEntity.ServerInstance.ClientRPC(RpcTarget.Player("AddUI", args.Connection), "[\t\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"TestPanel7766\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.RawImage\",\n\t\t\t\t\t\t\t\t\t\"url\": \"https://files.facepunch.com/paddy/20220405/zipline_01.jpg\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"buttonText\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"text\":\"This text just got updated!\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"ItemIcon\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Image\",\n\t\t\t\t\t\t\t\t\t\"itemid\": -2067472972,\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"Button88\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Button\",\n\t\t\t\t\t\t\t\t\t\"color\": \"0.9 0.3 0.3 0.8\",\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"name\": \"UpdateLabelTest\",\n\t\t\t\t\t\t\t\"update\": true,\n\t\t\t\t\t\t\t\"components\":\n\t\t\t\t\t\t\t[\n\t\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\t\"type\":\"UnityEngine.UI.Text\",\n\t\t\t\t\t\t\t\t\t\"enabled\": false,\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t]\n\t\t\t\t\t\t},\n\t\t\t\t\t]\n\t\t\t\t\t");
-	}
-
-	[ServerUserVar]
-	public static void endtest(Arg args)
-	{
-		args.ReplyWith("Ending Test!");
-		CommunityEntity.ServerInstance.ClientRPC(RpcTarget.Player("DestroyUI", args.Connection), "TestPanel7766");
-	}
-}
-
-
-using System;
-using System.Collections.Generic;
-using Development.Attributes;
-using Unity.Collections;
-using UnityEngine;
-using UnityEngine.Rendering;
-
-[RequireComponent(typeof(Camera))]
-[RequireComponent(typeof(Camera))]
-[ResetStaticFields]
-[RequireComponent(typeof(Camera))]
-public class CoverageQueries : MonoBehaviour
-{
-	public class BufferSet
-	{
-		public int width;
-
-		public int height;
-
-		public Texture2D inputTexture;
-
-		public RenderTexture resultTexture;
-
-		public Color[] inputData = (Color[])(object)new Color[0];
-
-		public Color32[] resultData = (Color32[])(object)new Color32[0];
-
-		private Material coverageMat;
-
-		private const int MaxAsyncGPUReadbackRequests = 10;
-
-		private Queue<AsyncGPUReadbackRequest> asyncRequests = new Queue<AsyncGPUReadbackRequest>();
-
-		public void Attach(Material coverageMat)
-		{
-			this.coverageMat = coverageMat;
-		}
-
-		public void Dispose(bool data = true)
-		{
-			if ((Object)(object)inputTexture != (Object)null)
-			{
-				Object.DestroyImmediate((Object)(object)inputTexture);
-				inputTexture = null;
-			}
-			if ((Object)(object)resultTexture != (Object)null)
-			{
-				RenderTexture.active = null;
-				resultTexture.Release();
-				Object.DestroyImmediate((Object)(object)resultTexture);
-				resultTexture = null;
-			}
-			if (data)
-			{
-				inputData = (Color[])(object)new Color[0];
-				resultData = (Color32[])(object)new Color32[0];
-			}
-		}
-
-		public bool CheckResize(int count)
-		{
-			//IL_006b: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0075: Expected O, but got Unknown
-			//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
-			//IL_00b7: Expected O, but got Unknown
-			//IL_013e: Unknown result type (might be due to invalid IL or missing references)
-			//IL_013f: Unknown result type (might be due to invalid IL or missing references)
-			if (count > inputData.Length || ((Object)(object)resultTexture != (Object)null && !resultTexture.IsCreated()))
-			{
-				Dispose(data: false);
-				width = Mathf.CeilToInt(Mathf.Sqrt((float)count));
-				height = Mathf.CeilToInt((float)count / (float)width);
-				inputTexture = new Texture2D(width, height, (TextureFormat)20, false, true);
-				((Object)inputTexture).name = "_Input";
-				((Texture)inputTexture).filterMode = (FilterMode)0;
-				((Texture)inputTexture).wrapMode = (TextureWrapMode)1;
-				resultTexture = new RenderTexture(width, height, 0, (RenderTextureFormat)0, (RenderTextureReadWrite)1);
-				((Object)resultTexture).name = "_Result";
-				((Texture)resultTexture).filterMode = (FilterMode)0;
-				((Texture)resultTexture).wrapMode = (TextureWrapMode)1;
-				resultTexture.useMipMap = false;
-				resultTexture.Create();
-				int num = resultData.Length;
-				int num2 = width * height;
-				Array.Resize(ref inputData, num2);
-				Array.Resize(ref resultData, num2);
-				Color32 val = default(Color32);
-				((Color32)(ref val))..ctor(byte.MaxValue, (byte)0, (byte)0, (byte)0);
-				for (int i = num; i < num2; i++)
-				{
-					resultData[i] = val;
-				}
-				return true;
-			}
-			return false;
-		}
-
-		public void UploadData()
-		{
-			if (inputData.Length != 0)
-			{
-				inputTexture.SetPixels(inputData);
-				inputTexture.Apply();
-			}
-		}
-
-		public void Dispatch(IRasterCommandBuffer cmd)
-		{
-			//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-			if (inputData.Length != 0)
-			{
-				coverageMat.SetTexture("_Input", (Texture)(object)inputTexture);
-				cmd.DrawProcedural(Matrix4x4.identity, coverageMat, 1, (MeshTopology)0, 3, 1);
-			}
-		}
-
-		public void IssueRead()
-		{
-			//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-			if (asyncRequests.Count < 10)
-			{
-				asyncRequests.Enqueue(AsyncGPUReadback.Request((Texture)(object)resultTexture, 0, (Action<AsyncGPUReadbackRequest>)null));
-			}
-		}
-
-		public void GetResults()
-		{
-			//IL_0011: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0026: Unknown result type (might be due to invalid IL or missing references)
-			//IL_003a: Unknown result type (might be due to invalid IL or missing references)
-			//IL_003f: Unknown result type (might be due to invalid IL or missing references)
-			//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-			//IL_0053: Unknown result type (might be due to invalid IL or missing references)
-			//IL_006c: Unknown result type (might be due to invalid IL or missing references)
-			if (resultData.Length == 0)
-			{
-				return;
-			}
-			while (asyncRequests.Count > 0)
-			{
-				AsyncGPUReadbackRequest val = asyncRequests.Peek();
-				if (((AsyncGPUReadbackRequest)(ref val)).hasError)
-				{
-					asyncRequests.Dequeue();
-					continue;
-				}
-				if (((AsyncGPUReadbackRequest)(ref val)).done)
-				{
-					NativeArray<Color32> data = ((AsyncGPUReadbackRequest)(ref val)).GetData<Color32>(0);
-					for (int i = 0; i < data.Length; i++)
-					{
-						resultData[i] = data[i];
-					}
-					asyncRequests.Dequeue();
-					continue;
-				}
-				break;
-			}
-		}
-	}
-
-	public enum RadiusSpace
-	{
-		ScreenNormalized,
-		World
-	}
-
-	public class Query
-	{
-		public struct Input
-		{
-			public Vector3 position;
-
-			public RadiusSpace radiusSpace;
-
-			public float radius;
-
-			public int sampleCount;
-
-			public float smoothingSpeed;
-		}
-
-		public struct Internal
-		{
-			public int id;
-
-			public bool pendingRemoval;
-
-			public void Reset()
-			{
-				id = -1;
-				pendingRemoval = false;
-			}
-		}
-
-		public struct Result
-		{
-			public int passed;
-
-			public float coverage;
-
-			public float smoothCoverage;
-
-			public float weightedCoverage;
-
-			public float weightedSmoothCoverage;
-
-			public bool originOccluded;
-
-			public int frame;
-
-			public float originVisibility;
-
-			public float originSmoothVisibility;
-
-			public void Reset()
-			{
-				passed = 0;
-				coverage = 0f;
-				smoothCoverage = 0f;
-				weightedCoverage = 0f;
-				weightedSmoothCoverage = 0f;
-				originOccluded = true;
-				frame = -1;
-				originVisibility = 0f;
-				originSmoothVisibility = 0f;
-			}
-		}
-
-		public Input input;
-
-		public Internal intern;
-
-		public Result result;
-
-		public bool IsRegistered => intern.id >= 0;
-	}
-
-	public bool debug;
-
-	public float depthBias = -0.1f;
-}
-
-
-using System;
-using System.Collections.Generic;
-using Unity.Collections;
-using UnityEngine;
-using UnityEngine.Rendering;
-
-public class BufferSet
-{
-	public int width;
-
-	public int height;
-
-	public Texture2D inputTexture;
-
-	public RenderTexture resultTexture;
-
-	public Color[] inputData = (Color[])(object)new Color[0];
-
-	public Color32[] resultData = (Color32[])(object)new Color32[0];
-
-	private Material coverageMat;
-
-	private const int MaxAsyncGPUReadbackRequests = 10;
-
-	private Queue<AsyncGPUReadbackRequest> asyncRequests = new Queue<AsyncGPUReadbackRequest>();
-
-	public void Attach(Material coverageMat)
-	{
-		this.coverageMat = coverageMat;
-	}
-
-	public void Dispose(bool data = true)
-	{
-		if ((Object)(object)inputTexture != (Object)null)
-		{
-			Object.DestroyImmediate((Object)(object)inputTexture);
-			inputTexture = null;
-		}
-		if ((Object)(object)resultTexture != (Object)null)
-		{
-			RenderTexture.active = null;
-			resultTexture.Release();
-			Object.DestroyImmediate((Object)(object)resultTexture);
-			resultTexture = null;
-		}
-		if (data)
-		{
-			inputData = (Color[])(object)new Color[0];
-			resultData = (Color32[])(object)new Color32[0];
-		}
-	}
-
-	public bool CheckResize(int count)
-	{
-		//IL_006b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0075: Expected O, but got Unknown
-		//IL_00ad: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00b7: Expected O, but got Unknown
-		//IL_013e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_013f: Unknown result type (might be due to invalid IL or missing references)
-		if (count > inputData.Length || ((Object)(object)resultTexture != (Object)null && !resultTexture.IsCreated()))
-		{
-			Dispose(data: false);
-			width = Mathf.CeilToInt(Mathf.Sqrt((float)count));
-			height = Mathf.CeilToInt((float)count / (float)width);
-			inputTexture = new Texture2D(width, height, (TextureFormat)20, false, true);
-			((Object)inputTexture).name = "_Input";
-			((Texture)inputTexture).filterMode = (FilterMode)0;
-			((Texture)inputTexture).wrapMode = (TextureWrapMode)1;
-			resultTexture = new RenderTexture(width, height, 0, (RenderTextureFormat)0, (RenderTextureReadWrite)1);
-			((Object)resultTexture).name = "_Result";
-			((Texture)resultTexture).filterMode = (FilterMode)0;
-			((Texture)resultTexture).wrapMode = (TextureWrapMode)1;
-			resultTexture.useMipMap = false;
-			resultTexture.Create();
-			int num = resultData.Length;
-			int num2 = width * height;
-			Array.Resize(ref inputData, num2);
-			Array.Resize(ref resultData, num2);
-			Color32 val = default(Color32);
-			((Color32)(ref val))..ctor(byte.MaxValue, (byte)0, (byte)0, (byte)0);
-			for (int i = num; i < num2; i++)
-			{
-				resultData[i] = val;
-			}
-			return true;
-		}
-		return false;
-	}
-
-	public void UploadData()
-	{
-		if (inputData.Length != 0)
-		{
-			inputTexture.SetPixels(inputData);
-			inputTexture.Apply();
-		}
-	}
-
-	public void Dispatch(IRasterCommandBuffer cmd)
-	{
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
-		if (inputData.Length != 0)
-		{
-			coverageMat.SetTexture("_Input", (Texture)(object)inputTexture);
-			cmd.DrawProcedural(Matrix4x4.identity, coverageMat, 1, (MeshTopology)0, 3, 1);
-		}
-	}
-
-	public void IssueRead()
-	{
-		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-		if (asyncRequests.Count < 10)
-		{
-			asyncRequests.Enqueue(AsyncGPUReadback.Request((Texture)(object)resultTexture, 0, (Action<AsyncGPUReadbackRequest>)null));
-		}
-	}
-
-	public void GetResults()
-	{
-		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0016: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
-		//IL_006c: Unknown result type (might be due to invalid IL or missing references)
-		if (resultData.Length == 0)
-		{
-			return;
-		}
-		while (asyncRequests.Count > 0)
-		{
-			AsyncGPUReadbackRequest val = asyncRequests.Peek();
-			if (((AsyncGPUReadbackRequest)(ref val)).hasError)
-			{
-				asyncRequests.Dequeue();
-				continue;
-			}
-			if (((AsyncGPUReadbackRequest)(ref val)).done)
-			{
-				NativeArray<Color32> data = ((AsyncGPUReadbackRequest)(ref val)).GetData<Color32>(0);
-				for (int i = 0; i < data.Length; i++)
-				{
-					resultData[i] = data[i];
-				}
-				asyncRequests.Dequeue();
-				continue;
-			}
-			break;
-		}
-	}
-}
-
-
-public enum RadiusSpace
-{
-	ScreenNormalized,
-	World
-}
-
-
-using UnityEngine;
-
-public class Query
-{
-	public struct Input
-	{
-		public Vector3 position;
-
-		public RadiusSpace radiusSpace;
-
-		public float radius;
-
-		public int sampleCount;
-
-		public float smoothingSpeed;
-	}
-
-	public struct Internal
-	{
-		public int id;
-
-		public bool pendingRemoval;
-
-		public void Reset()
-		{
-			id = -1;
-			pendingRemoval = false;
-		}
-	}
-
-	public struct Result
-	{
-		public int passed;
-
-		public float coverage;
-
-		public float smoothCoverage;
-
-		public float weightedCoverage;
-
-		public float weightedSmoothCoverage;
-
-		public bool originOccluded;
-
-		public int frame;
-
-		public float originVisibility;
-
-		public float originSmoothVisibility;
-
-		public void Reset()
-		{
-			passed = 0;
-			coverage = 0f;
-			smoothCoverage = 0f;
-			weightedCoverage = 0f;
-			weightedSmoothCoverage = 0f;
-			originOccluded = true;
-			frame = -1;
-			originVisibility = 0f;
-			originSmoothVisibility = 0f;
-		}
-	}
-
-	public Input input;
-
-	public Internal intern;
-
-	public Result result;
-
-	public bool IsRegistered => intern.id >= 0;
-}
-
-
-using UnityEngine;
-
-public struct Input
-{
-	public Vector3 position;
-
-	public RadiusSpace radiusSpace;
-
-	public float radius;
-
-	public int sampleCount;
-
-	public float smoothingSpeed;
-}
-
-
-public struct Internal
-{
-	public int id;
-
-	public bool pendingRemoval;
-
-	public void Reset()
-	{
-		id = -1;
-		pendingRemoval = false;
-	}
-}
-
-
-public struct Result
-{
-	public int passed;
-
-	public float coverage;
-
-	public float smoothCoverage;
-
-	public float weightedCoverage;
-
-	public float weightedSmoothCoverage;
-
-	public bool originOccluded;
-
-	public int frame;
-
-	public float originVisibility;
-
-	public float originSmoothVisibility;
-
-	public void Reset()
-	{
-		passed = 0;
-		coverage = 0f;
-		smoothCoverage = 0f;
-		weightedCoverage = 0f;
-		weightedSmoothCoverage = 0f;
-		originOccluded = true;
-		frame = -1;
-		originVisibility = 0f;
-		originSmoothVisibility = 0f;
-	}
-}
-
-
-using System;
-using UnityEngine;
-
-public static class FEasing
-{
-	public enum EFease
-	{
-		EaseInCubic,
-		EaseOutCubic,
-		EaseInOutCubic,
-		EaseInOutElastic,
-		EaseInElastic,
-		EaseOutElastic,
-		EaseInExpo,
-		EaseOutExpo,
-		EaseInOutExpo,
-		Linear
-	}
-
-	public delegate float Function(float s, float e, float v, float extraParameter = 1f);
-
-	public static float EaseInCubic(float start, float end, float value, float ignore = 1f)
-	{
-		end -= start;
-		return end * value * value * value + start;
-	}
-
-	public static float EaseOutCubic(float start, float end, float value, float ignore = 1f)
-	{
-		value -= 1f;
-		end -= start;
-		return end * (value * value * value + 1f) + start;
-	}
-
-	public static float EaseInOutCubic(float start, float end, float value, float ignore = 1f)
-	{
-		value /= 0.5f;
-		end -= start;
-		if (value < 1f)
-		{
-			return end * 0.5f * value * value * value + start;
-		}
-		value -= 2f;
-		return end * 0.5f * (value * value * value + 2f) + start;
-	}
-
-	public static float EaseOutElastic(float start, float end, float value, float rangeMul = 1f)
-	{
-		end -= start;
-		float num = 1f;
-		float num2 = num * 0.3f * rangeMul;
-		float num3 = 0f;
-		if (value == 0f)
-		{
-			return start;
-		}
-		if ((value /= num) == 1f)
-		{
-			return start + end;
-		}
-		float num4;
-		if (num3 == 0f || num3 < Mathf.Abs(end))
-		{
-			num3 = end;
-			num4 = num2 * 0.25f * rangeMul;
-		}
-		else
-		{
-			num4 = num2 / (MathF.PI * 2f) * Mathf.Asin(end / num3);
-		}
-		return num3 * Mathf.Pow(2f, -10f * value * rangeMul) * Mathf.Sin((value * num - num4) * (MathF.PI * 2f) / num2) + end + start;
-	}
-
-	public static float EaseInElastic(float start, float end, float value, float rangeMul = 1f)
-	{
-		end -= start;
-		float num = 1f;
-		float num2 = num * 0.3f * rangeMul;
-		float num3 = 0f;
-		if (value == 0f)
-		{
-			return start;
-		}
-		if ((value /= num) == 1f)
-		{
-			return start + end;
-		}
-		float num4;
-		if (num3 == 0f || num3 < Mathf.Abs(end))
-		{
-			num3 = end;
-			num4 = num2 / 4f * rangeMul;
-		}
-		else
-		{
-			num4 = num2 / (MathF.PI * 2f) * Mathf.Asin(end / num3);
-		}
-		return 0f - num3 * Mathf.Pow(2f, 10f * rangeMul * (value -= 1f)) * Mathf.Sin((value * num - num4) * (MathF.PI * 2f) / num2) + start;
-	}
-
-	public static float EaseInOutElastic(float start, float end, float value, float rangeMul = 1f)
-	{
-		end -= start;
-		float num = 1f;
-		float num2 = num * 0.3f * rangeMul;
-		float num3 = 0f;
-		if (value == 0f)
-		{
-			return start;
-		}
-		if ((value /= num * 0.5f) == 2f)
-		{
-			return start + end;
-		}
-		float num4;
-		if (num3 == 0f || num3 < Mathf.Abs(end))
-		{
-			num3 = end;
-			num4 = num2 / 4f * rangeMul;
-		}
-		else
-		{
-			num4 = num2 / (MathF.PI * 2f) * Mathf.Asin(end / num3);
-		}
-		if (value < 1f)
-		{
-			return -0.5f * (num3 * Mathf.Pow(2f, 10f * (value -= 1f)) * Mathf.Sin((value * num - num4) * (MathF.PI * 2f) / num2)) + start;
-		}
-		return num3 * Mathf.Pow(2f, -10f * rangeMul * (value -= 1f)) * Mathf.Sin((value * num - num4) * (MathF.PI * 2f) / num2) * 0.5f + end + start;
-	}
-
-	public static float EaseInExpo(float start, float end, float value, float ignore = 1f)
-	{
-		end -= start;
-		return end * Mathf.Pow(2f, 10f * (value - 1f)) + start;
-	}
-
-	public static float EaseOutExpo(float start, float end, float value, float ignore = 1f)
-	{
-		end -= start;
-		return end * (0f - Mathf.Pow(2f, -10f * value) + 1f) + start;
-	}
-
-	public static float EaseInOutExpo(float start, float end, float value, float ignore = 1f)
-	{
-		value /= 0.5f;
-		end -= start;
-		if (value < 1f)
-		{
-			return end * 0.5f * Mathf.Pow(2f, 10f * (value - 1f)) + start;
-		}
-		value -= 1f;
-		return end * 0.5f * (0f - Mathf.Pow(2f, -10f * value) + 2f) + start;
-	}
-
-	public static float Linear(float start, float end, float value, float ignore = 1f)
-	{
-		return Mathf.Lerp(start, end, value);
-	}
-
-	public static Function GetEasingFunction(EFease easingFunction)
-	{
-		return easingFunction switch
-		{
-			EFease.EaseInCubic => EaseInCubic, 
-			EFease.EaseOutCubic => EaseOutCubic, 
-			EFease.EaseInOutCubic => EaseInOutCubic, 
-			EFease.EaseInElastic => EaseInElastic, 
-			EFease.EaseOutElastic => EaseOutElastic, 
-			EFease.EaseInOutElastic => EaseInOutElastic, 
-			EFease.EaseInExpo => EaseInExpo, 
-			EFease.EaseOutExpo => EaseOutExpo, 
-			EFease.EaseInOutExpo => EaseInOutExpo, 
-			EFease.Linear => Linear, 
-			_ => null, 
-		};
-	}
-}
-
-
-public enum EFease
-{
-	EaseInCubic,
-	EaseOutCubic,
-	EaseInOutCubic,
-	EaseInOutElastic,
-	EaseInElastic,
-	EaseOutElastic,
-	EaseInExpo,
-	EaseOutExpo,
-	EaseInOutExpo,
-	Linear
-}
-
-
-public delegate float Function(float s, float e, float v, float extraParameter = 1f);
-
-
-using UnityEngine;
-
-public class FHierarchyIcons
-{
-	static FHierarchyIcons()
-	{
-	}
-
-	private static void EvaluateIcons(int instanceId, Rect selectionRect)
-	{
-	}
-
-	private static void DrawIcon(string texName, Rect rect)
-	{
-	}
-
-	private static Texture2D GetTex(string name)
-	{
-		return null;
-	}
-}
-
-
-public interface IFHierarchyIcon
-{
-	string EditorIconPath { get; }
-}
-
-
-using System;
-using UnityEngine;
-
-public static class FSceneIcons
-{
-	public static void SetGizmoIconEnabled(MonoBehaviour beh, bool on)
-	{
-		if (!((Object)(object)beh == (Object)null))
-		{
-			SetGizmoIconEnabled(((object)beh).GetType(), on);
-		}
-	}
-
-	public static void SetGizmoIconEnabled(Type type, bool on)
-	{
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_FixedCurveWindowAttribute : PropertyAttribute
-{
-	public float StartTime;
-
-	public float EndTime;
-
-	public float StartValue;
-
-	public float EndValue;
-
-	public Color Color;
-
-	public FPD_FixedCurveWindowAttribute(float startTime = 0f, float startValue = 0f, float endTime = 1f, float endValue = 1f, float r = 0f, float g = 1f, float b = 1f, float a = 1f)
-	{
-		//IL_002c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
-		StartTime = startTime;
-		StartValue = startValue;
-		EndTime = endTime;
-		EndValue = endValue;
-		Color = new Color(r, g, b, a);
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_FoldableAttribute : PropertyAttribute
-{
-	public string FoldVariable;
-
-	public FPD_FoldableAttribute(string boolFoldVariable)
-	{
-		FoldVariable = boolFoldVariable;
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_HeaderAttribute : PropertyAttribute
-{
-	public string HeaderText;
-
-	public float UpperPadding;
-
-	public float BottomPadding;
-
-	public float Height;
-
-	public FPD_HeaderAttribute(string headerText, float upperPadding = 6f, float bottomPadding = 4f, int addHeight = 2)
-	{
-		HeaderText = headerText;
-		UpperPadding = upperPadding;
-		BottomPadding = bottomPadding;
-		Height = addHeight;
-	}
-}
-
-
-using System;
-using UnityEngine;
-
-[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Property | AttributeTargets.Field, Inherited = true)]
-public class FPD_HideOnBoolAttribute : PropertyAttribute
-{
-	public string BoolVarName = "";
-
-	public bool HideInInspector;
-
-	public FPD_HideOnBoolAttribute(string boolVariableName)
-	{
-		BoolVarName = boolVariableName;
-		HideInInspector = false;
-	}
-
-	public FPD_HideOnBoolAttribute(string conditionalSourceField, bool hideInInspector)
-	{
-		BoolVarName = conditionalSourceField;
-		HideInInspector = hideInInspector;
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_LayersAttribute : PropertyAttribute
-{
-}
-
-
-using UnityEngine;
-
-public class FPD_MinMaxSliderAttribute : PropertyAttribute
-{
-	public float MinValue = -60f;
-
-	public float MaxValue = 60f;
-
-	public FPD_MinMaxSliderAttribute(int min, int max)
-	{
-		MinValue = min;
-		MaxValue = max;
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_OverridableFloatAttribute : PropertyAttribute
-{
-	public string BoolVarName;
-
-	public string TargetVarName;
-
-	public int LabelWidth;
-
-	public FPD_OverridableFloatAttribute(string boolVariableName, string targetVariableName, int labelWidth = 90)
-	{
-		BoolVarName = boolVariableName;
-		TargetVarName = targetVariableName;
-		LabelWidth = labelWidth;
-	}
-}
-
-
-using UnityEngine;
-
-public class BackgroundColorAttribute : PropertyAttribute
-{
-	public float r;
-
-	public float g;
-
-	public float b;
-
-	public float a;
-
-	public Color Color => new Color(r, g, b, a);
-
-	public BackgroundColorAttribute()
-	{
-		r = (g = (b = (a = 1f)));
-	}
-
-	public BackgroundColorAttribute(float aR, float aG, float aB, float aA)
-	{
-		r = aR;
-		g = aG;
-		b = aB;
-		a = aA;
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_WidthAttribute : PropertyAttribute
-{
-	public float LabelWidth;
-
-	public FPD_WidthAttribute(int labelWidth)
-	{
-		LabelWidth = labelWidth;
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_IndentAttribute : PropertyAttribute
-{
-	public int IndentCount = 1;
-
-	public int LabelsWidth;
-
-	public int SpaceAfter;
-
-	public FPD_IndentAttribute(int indent = 1, int labelsWidth = 0, int spaceAfter = 0)
-	{
-		IndentCount = indent;
-		LabelsWidth = labelsWidth;
-		SpaceAfter = spaceAfter;
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_HorizontalLineAttribute : PropertyAttribute
-{
-	public Color color;
-
-	public FPD_HorizontalLineAttribute(float r = 0.55f, float g = 0.55f, float b = 0.55f, float a = 0.7f)
-	{
-		//IL_000c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
-		color = new Color(r, g, b, a);
-	}
-}
-
-
-using UnityEngine;
-
-public class FPD_PercentageAttribute : PropertyAttribute
-{
-	public enum SuffixMode
-	{
-		From0to100,
-		PercentageUnclamped,
-		FromMinToMax,
-		FromMinToMaxRounded
-	}
-
-	public readonly float Min;
-
-	public readonly float Max;
-
-	public readonly string Suffix;
-
-	public readonly bool from0to100;
-
-	public readonly bool editableValue;
-
-	public readonly bool basic;
-
-	public FPD_PercentageAttribute(float min, float max, bool goOver100Perc = false, bool editable = true, string suffix = "%", bool basicFromTo = false)
-	{
-		Min = min;
-		Max = max;
-		from0to100 = !goOver100Perc;
-		editableValue = editable;
-		Suffix = suffix;
-		basic = basicFromTo;
-	}
-}
-
-
-public enum SuffixMode
-{
-	From0to100,
-	PercentageUnclamped,
-	FromMinToMax,
-	FromMinToMaxRounded
-}
-
-
-using UnityEngine;
-
-public class FPD_SuffixAttribute : PropertyAttribute
-{
-	public enum SuffixMode
-	{
-		From0to100,
-		PercentageUnclamped,
-		FromMinToMax,
-		FromMinToMaxRounded
-	}
-
-	public readonly float Min;
-
-	public readonly float Max;
-
-	public readonly SuffixMode Mode;
-
-	public readonly string Suffix;
-
-	public readonly bool editableValue;
-
-	public readonly int widerField;
-
-	public FPD_SuffixAttribute(float min, float max, SuffixMode mode = SuffixMode.From0to100, string suffix = "%", bool editable = true, int wider = 0)
-	{
-		Min = min;
-		Max = max;
-		Mode = mode;
-		Suffix = suffix;
-		editableValue = editable;
-		widerField = wider;
-	}
-}
-
-
-public enum SuffixMode
-{
-	From0to100,
-	PercentageUnclamped,
-	FromMinToMax,
-	FromMinToMaxRounded
-}
-
-
-using UnityEngine;
-
-public class FPD_TabAttribute : PropertyAttribute
-{
-	public string HeaderText;
-
-	public float R;
-
-	public float G;
-
-	public float B;
-
-	public string IconContent;
-
-	public string ResourcesIconPath;
-
-	public int IconSize;
-
-	public string FoldVariable;
-
-	public FPD_TabAttribute(string headerText, float r = 0.5f, float g = 0.5f, float b = 1f, string iconContent = "", string resourcesIconPath = "", int iconSize = 24, string foldVariable = "")
-	{
-		HeaderText = headerText;
-		R = r;
-		G = g;
-		B = b;
-		IconContent = iconContent;
-		ResourcesIconPath = resourcesIconPath;
-		IconSize = iconSize;
-		FoldVariable = foldVariable;
-	}
-}
-
-
-using UnityEngine;
-
-public class ExplosionDemoGUI : MonoBehaviour
-{
-	public GameObject[] Prefabs;
-
-	public float reactivateTime = 4f;
-
-	public Light Sun;
-
-	private int currentNomber;
-
-	private GameObject currentInstance;
-
-	private GUIStyle guiStyleHeader = new GUIStyle();
-
-	private float sunIntensity;
-
-	private float dpiScale;
-
-	private void Start()
-	{
-		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0091: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0098: Unknown result type (might be due to invalid IL or missing references)
-		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
-		if (Screen.dpi < 1f)
-		{
-			dpiScale = 1f;
-		}
-		if (Screen.dpi < 200f)
-		{
-			dpiScale = 1f;
-		}
-		else
-		{
-			dpiScale = Screen.dpi / 200f;
-		}
-		guiStyleHeader.fontSize = (int)(15f * dpiScale);
-		guiStyleHeader.normal.textColor = new Color(0.15f, 0.15f, 0.15f);
-		currentInstance = Object.Instantiate<GameObject>(Prefabs[currentNomber], ((Component)this).transform.position, default(Quaternion));
-		currentInstance.AddComponent<ExplosionDemoReactivator>().TimeDelayToReactivate = reactivateTime;
-		sunIntensity = Sun.intensity;
-	}
-
-	private void OnGUI()
-	{
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0078: Unknown result type (might be due to invalid IL or missing references)
-		//IL_00c1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0121: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0166: Unknown result type (might be due to invalid IL or missing references)
-		if (GUI.Button(new Rect(10f * dpiScale, 15f * dpiScale, 135f * dpiScale, 37f * dpiScale), "PREVIOUS EFFECT"))
-		{
-			ChangeCurrent(-1);
-		}
-		if (GUI.Button(new Rect(160f * dpiScale, 15f * dpiScale, 135f * dpiScale, 37f * dpiScale), "NEXT EFFECT"))
-		{
-			ChangeCurrent(1);
-		}
-		sunIntensity = GUI.HorizontalSlider(new Rect(10f * dpiScale, 70f * dpiScale, 285f * dpiScale, 15f * dpiScale), sunIntensity, 0f, 0.6f);
-		Sun.intensity = sunIntensity;
-		GUI.Label(new Rect(300f * dpiScale, 70f * dpiScale, 30f * dpiScale, 30f * dpiScale), "SUN INTENSITY", guiStyleHeader);
-		GUI.Label(new Rect(400f * dpiScale, 15f * dpiScale, 100f * dpiScale, 20f * dpiScale), "Prefab name is \"" + ((Object)Prefabs[currentNomber]).name + "\"  \r\nHold any mouse button that would move the camera", guiStyleHeader);
-	}
-
-	private void ChangeCurrent(int delta)
-	{
-		//IL_006f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0076: Unknown result type (might be due to invalid IL or missing references)
-		//IL_007c: Unknown result type (might be due to invalid IL or missing references)
-		currentNomber += delta;
-		if (currentNomber > Prefabs.Length - 1)
-		{
-			currentNomber = 0;
-		}
-		else if (currentNomber < 0)
-		{
-			currentNomber = Prefabs.Length - 1;
-		}
-		if ((Object)(object)currentInstance != (Object)null)
-		{
-			Object.Destroy((Object)(object)currentInstance);
-		}
-		currentInstance = Object.Instantiate<GameObject>(Prefabs[currentNomber], ((Component)this).transform.position, default(Quaternion));
-		currentInstance.AddComponent<ExplosionDemoReactivator>().TimeDelayToReactivate = reactivateTime;
-	}
-}
-
-
-using System;
-using UnityEngine;
-
-public class ExplosionDemoReactivator : MonoBehaviour
-{
-	public float TimeDelayToReactivate = 3f;
-
-	private void Start()
-	{
-		((FacepunchBehaviour)SingletonComponent<InvokeHandler>.Instance).InvokeRepeating((Action)Reactivate, 0f, TimeDelayToReactivate);
-	}
-
-	private void Reactivate()
-	{
-		Transform[] componentsInChildren = ((Component)this).GetComponentsInChildren<Transform>();
-		foreach (Transform obj in componentsInChildren)
-		{
-			((Component)obj).gameObject.SetActive(false);
-			((Component)obj).gameObject.SetActive(true);
-		}
-	}
-}
-
-
-using System;
-using UnityEngine;
-
-public class ExplosionPlatformActivator : MonoBehaviour
-{
-	public GameObject Effect;
-
-	public float TimeDelay;
-
-	public float DefaultRepeatTime = 5f;
-
-	public float NearRepeatTime = 3f;
-
-	private float currentTime;
-
-	private float currentRepeatTime;
-
-	private bool canUpdate;
-
-	private void Start()
-	{
-		currentRepeatTime = DefaultRepeatTime;
-		((FacepunchBehaviour)SingletonComponent<InvokeHandler>.Instance).Invoke((Action)Init, TimeDelay);
-	}
-
-	private void Init()
-	{
-		canUpdate = true;
-		Effect.SetActive(true);
-	}
-
-	private void Update()
-	{
-		if (canUpdate && !((Object)(object)Effect == (Object)null))
-		{
-			currentTime += Time.deltaTime;
-			if (currentTime > currentRepeatTime)
-			{
-				currentTime = 0f;
-				Effect.SetActive(false);
-				Effect.SetActive(true);
-			}
-		}
-	}
-
-	private void OnTriggerEnter(Collider coll)
-	{
-		currentRepeatTime = NearRepeatTime;
-	}
-
-	private void OnTriggerExit(Collider other)
-	{
-		currentRepeatTime = DefaultRepeatTime;
-	}
-}
-
-
-using UnityEngine;
-
-public class ExplosionsFPS : MonoBehaviour
-{
-	private readonly GUIStyle guiStyleHeader = new GUIStyle();
-
-	private float timeleft;
-
-	private float fps;
-
-	private int frames;
-
-	private void Awake()
-	{
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		guiStyleHeader.fontSize = 14;
-		guiStyleHeader.normal.textColor = new Color(1f, 1f, 1f);
-	}
-
-	private void OnGUI()
-	{
-		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
-		GUI.Label(new Rect(0f, 0f, 30f, 30f), "FPS: " + (int)fps, guiStyleHeader);
-	}
-
-	private void Update()
-	{
-		timeleft -= Time.deltaTime;
-		frames++;
-		if ((double)timeleft <= 0.0)
-		{
-			fps = frames;
-			timeleft = 1f;
-			frames = 0;
-		}
-	}
-}
-
-
-using UnityEngine;
-
-public class ExplosionsBillboard : MonoBehaviour, IClientComponent
-{
-	public Camera Camera;
-
-	public bool Active = true;
-
-	public bool AutoInitCamera = true;
-}
-
-
-using UnityEngine;
-
-public class ExplosionsDeactivateRendererByTime : MonoBehaviour, IClientComponent
-{
-	public float TimeDelay = 1f;
 }
 
 
